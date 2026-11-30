@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -25,19 +26,25 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Pin, PinOff, Plus, Search, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Pin, PinOff, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import type { NoteListItem } from '../lib/notes';
 
+export type NoteListMode = 'active' | 'trash';
 type NoteSectionKind = 'pinned' | 'unpinned';
 
 interface NoteListProps {
+  listMode: NoteListMode;
   pinnedNotes: NoteListItem[];
   unpinnedNotes: NoteListItem[];
+  trashedNotes: NoteListItem[];
+  trashCount: number;
   selectedNoteId: string | null;
   searchQuery: string;
   selectedTag: string | null;
   allTags: string[];
   canReorder: boolean;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  onListModeChange: (mode: NoteListMode) => void;
   onSearchChange: (value: string) => void;
   onSelectTag: (tag: string | null) => void;
   onSelectNote: (noteId: string) => void;
@@ -45,6 +52,9 @@ interface NoteListProps {
   onCreateNew: () => void;
   onTogglePin: (noteId: string) => void;
   onDeleteRequestNote: (note: NoteListItem) => void;
+  onRestoreNote: (noteId: string) => void;
+  onPermanentDeleteRequestNote: (note: NoteListItem) => void;
+  onEmptyTrashRequest: () => void;
   onReorderNotes: (section: NoteSectionKind, activeId: string, overId: string) => void;
 }
 
@@ -70,49 +80,22 @@ const needsScrollInitialTargetFallback =
     ? !globalThis.CSS.supports('scroll-initial-target', 'nearest')
     : true;
 
-interface SortableNoteCardProps {
-  note: NoteListItem;
-  isSelected: boolean;
-  showReorderControls: boolean;
-  shouldIgnoreClick: () => boolean;
-  onSelectNote: (noteId: string) => void;
-  onTogglePin: (note: NoteListItem) => void;
-  onDeleteRequestNote: (note: NoteListItem) => void;
-  onRegisterMainBtnRef: (noteId: string, el: HTMLButtonElement | null) => void;
-  onMainKeyDown: (noteId: string, event: KeyboardEvent<HTMLButtonElement>) => void;
+function useNoteSwipeTrack({
+  noteId,
+  leftActionBg,
+  isDragging = false,
+  onRegisterSwipeCloser,
+  onSwipeOpened,
+}: {
+  noteId: string;
+  leftActionBg: 'pin' | 'unpin' | 'restore';
+  isDragging?: boolean;
   onRegisterSwipeCloser: (
     noteId: string,
     closeFn: ((behavior?: 'instant' | 'smooth') => void) | null,
   ) => void;
   onSwipeOpened: (noteId: string) => void;
-  onCloseAllSwipes: (behavior?: 'instant' | 'smooth') => void;
-}
-
-function SortableNoteCard({
-  note,
-  isSelected,
-  showReorderControls,
-  shouldIgnoreClick,
-  onSelectNote,
-  onTogglePin,
-  onDeleteRequestNote,
-  onRegisterMainBtnRef,
-  onMainKeyDown,
-  onRegisterSwipeCloser,
-  onSwipeOpened,
-  onCloseAllSwipes,
-}: SortableNoteCardProps) {
-  const {
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({
-    id: note.id,
-    disabled: !showReorderControls,
-  });
-
+}) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const leftPanelRef = useRef<HTMLDivElement | null>(null);
   const [swipeOpenSide, setSwipeOpenSide] = useState<'left' | 'right' | null>(null);
@@ -135,11 +118,11 @@ function SortableNoteCard({
   }, []);
 
   useEffect(() => {
-    onRegisterSwipeCloser(note.id, resetTrackToCenter);
+    onRegisterSwipeCloser(noteId, resetTrackToCenter);
     return () => {
-      onRegisterSwipeCloser(note.id, null);
+      onRegisterSwipeCloser(noteId, null);
     };
-  }, [note.id, resetTrackToCenter, onRegisterSwipeCloser]);
+  }, [noteId, resetTrackToCenter, onRegisterSwipeCloser]);
 
   useLayoutEffect(() => {
     const leftPanel = leftPanelRef.current;
@@ -201,7 +184,7 @@ function SortableNoteCard({
 
     const delta = track.scrollLeft - restLeft;
     if (delta < -1) {
-      track.dataset.swipeBg = note.isPinned ? 'unpin' : 'pin';
+      track.dataset.swipeBg = leftActionBg;
     } else if (delta > 1) {
       track.dataset.swipeBg = 'delete';
     } else {
@@ -219,10 +202,78 @@ function SortableNoteCard({
       swipeOpenSideRef.current = nextSide;
       setSwipeOpenSide(nextSide);
       if (nextSide !== null) {
-        onSwipeOpened(note.id);
+        onSwipeOpened(noteId);
       }
     }
   };
+
+  return {
+    trackRef,
+    leftPanelRef,
+    swipeOpenSide,
+    swipeOpenSideRef,
+    resetTrackToCenter,
+    handleTrackScroll,
+  };
+}
+
+interface SortableNoteCardProps {
+  note: NoteListItem;
+  isSelected: boolean;
+  showReorderControls: boolean;
+  shouldIgnoreClick: () => boolean;
+  onSelectNote: (noteId: string) => void;
+  onTogglePin: (note: NoteListItem) => void;
+  onDeleteRequestNote: (note: NoteListItem) => void;
+  onRegisterMainBtnRef: (noteId: string, el: HTMLButtonElement | null) => void;
+  onMainKeyDown: (noteId: string, event: KeyboardEvent<HTMLButtonElement>) => void;
+  onRegisterSwipeCloser: (
+    noteId: string,
+    closeFn: ((behavior?: 'instant' | 'smooth') => void) | null,
+  ) => void;
+  onSwipeOpened: (noteId: string) => void;
+  onCloseAllSwipes: (behavior?: 'instant' | 'smooth') => void;
+}
+
+function SortableNoteCard({
+  note,
+  isSelected,
+  showReorderControls,
+  shouldIgnoreClick,
+  onSelectNote,
+  onTogglePin,
+  onDeleteRequestNote,
+  onRegisterMainBtnRef,
+  onMainKeyDown,
+  onRegisterSwipeCloser,
+  onSwipeOpened,
+  onCloseAllSwipes,
+}: SortableNoteCardProps) {
+  const {
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: note.id,
+    disabled: !showReorderControls,
+  });
+
+  const {
+    trackRef,
+    leftPanelRef,
+    swipeOpenSide,
+    swipeOpenSideRef,
+    resetTrackToCenter,
+    handleTrackScroll,
+  } = useNoteSwipeTrack({
+    noteId: note.id,
+    leftActionBg: note.isPinned ? 'unpin' : 'pin',
+    isDragging,
+    onRegisterSwipeCloser,
+    onSwipeOpened,
+  });
 
   const title = noteLabel(note);
   const style = {
@@ -525,14 +576,166 @@ function SortableNoteSection({
   );
 }
 
+interface TrashedNoteCardProps {
+  note: NoteListItem;
+  isSelected: boolean;
+  onSelectNote: (noteId: string) => void;
+  onRestoreNote: (noteId: string) => void;
+  onPermanentDeleteRequestNote: (note: NoteListItem) => void;
+  onRegisterMainBtnRef: (noteId: string, el: HTMLButtonElement | null) => void;
+  onMainKeyDown: (noteId: string, event: KeyboardEvent<HTMLButtonElement>) => void;
+  onRegisterSwipeCloser: (
+    noteId: string,
+    closeFn: ((behavior?: 'instant' | 'smooth') => void) | null,
+  ) => void;
+  onSwipeOpened: (noteId: string) => void;
+  onCloseAllSwipes: (behavior?: 'instant' | 'smooth') => void;
+}
+
+function TrashedNoteCard({
+  note,
+  isSelected,
+  onSelectNote,
+  onRestoreNote,
+  onPermanentDeleteRequestNote,
+  onRegisterMainBtnRef,
+  onMainKeyDown,
+  onRegisterSwipeCloser,
+  onSwipeOpened,
+  onCloseAllSwipes,
+}: TrashedNoteCardProps) {
+  const {
+    trackRef,
+    leftPanelRef,
+    swipeOpenSide,
+    swipeOpenSideRef,
+    resetTrackToCenter,
+    handleTrackScroll,
+  } = useNoteSwipeTrack({
+    noteId: note.id,
+    leftActionBg: 'restore',
+    onRegisterSwipeCloser,
+    onSwipeOpened,
+  });
+
+  const title = noteLabel(note);
+
+  return (
+    <li className={['note-card', isSelected ? 'selected' : ''].filter(Boolean).join(' ')}>
+      <div
+        ref={trackRef}
+        className="note-swipe-track"
+        onScroll={handleTrackScroll}
+      >
+        <div
+          ref={leftPanelRef}
+          className="note-swipe-panel note-swipe-panel-pin"
+          aria-hidden={swipeOpenSide !== 'left'}
+        >
+          <button
+            type="button"
+            className="note-swipe-btn note-swipe-btn-restore"
+            tabIndex={swipeOpenSide === 'left' ? 0 : -1}
+            aria-label={`「${title}」を復元`}
+            onClick={() => {
+              resetTrackToCenter('smooth');
+              onRestoreNote(note.id);
+            }}
+          >
+            <RotateCcw size={18} aria-hidden="true" />
+            <span>復元</span>
+          </button>
+        </div>
+
+        <div className="note-card-body">
+          <button
+            ref={(el) => onRegisterMainBtnRef(note.id, el)}
+            type="button"
+            className="note-card-main"
+            onClick={() => {
+              if (swipeOpenSideRef.current !== null) {
+                resetTrackToCenter('smooth');
+                return;
+              }
+              onCloseAllSwipes('smooth');
+              onSelectNote(note.id);
+            }}
+            onKeyDown={(e) => onMainKeyDown(note.id, e)}
+            aria-current={isSelected ? 'true' : undefined}
+          >
+            <div className="note-card-title">{title}</div>
+            <div className="note-card-meta">
+              <span>{formatUpdatedAt(note)}</span>
+            </div>
+            {note.tags.length > 0 && (
+              <div className="note-tags-inline">
+                {note.tags.slice(0, 4).map((tag) => (
+                  <span key={tag} className="tag-chip">
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
+          </button>
+
+          <div className="note-card-actions">
+            <button
+              type="button"
+              className="note-action-btn"
+              aria-label={`「${title}」を復元`}
+              title="復元"
+              onClick={() => onRestoreNote(note.id)}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="note-action-btn note-delete-btn"
+              aria-label={`「${title}」を完全に削除`}
+              title="完全に削除"
+              onClick={() => onPermanentDeleteRequestNote(note)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          className="note-swipe-panel note-swipe-panel-delete"
+          aria-hidden={swipeOpenSide !== 'right'}
+        >
+          <button
+            type="button"
+            className="note-swipe-btn note-swipe-btn-delete"
+            tabIndex={swipeOpenSide === 'right' ? 0 : -1}
+            aria-label={`「${title}」を完全に削除`}
+            onClick={() => {
+              resetTrackToCenter('smooth');
+              onPermanentDeleteRequestNote(note);
+            }}
+          >
+            <Trash2 size={18} aria-hidden="true" />
+            <span>完全削除</span>
+          </button>
+        </div>
+      </div>
+    </li>
+  );
+}
+
 export function NoteList({
+  listMode,
   pinnedNotes,
   unpinnedNotes,
+  trashedNotes,
+  trashCount,
   selectedNoteId,
   searchQuery,
   selectedTag,
   allTags,
   canReorder,
+  searchInputRef,
+  onListModeChange,
   onSearchChange,
   onSelectTag,
   onSelectNote,
@@ -540,6 +743,9 @@ export function NoteList({
   onCreateNew,
   onTogglePin,
   onDeleteRequestNote,
+  onRestoreNote,
+  onPermanentDeleteRequestNote,
+  onEmptyTrashRequest,
   onReorderNotes,
 }: NoteListProps) {
   const [announcement, setAnnouncement] = useState('');
@@ -589,8 +795,8 @@ export function NoteList({
   }, []);
 
   const orderedVisibleNotes = useMemo(
-    () => [...pinnedNotes, ...unpinnedNotes],
-    [pinnedNotes, unpinnedNotes],
+    () => (listMode === 'trash' ? trashedNotes : [...pinnedNotes, ...unpinnedNotes]),
+    [listMode, trashedNotes, pinnedNotes, unpinnedNotes],
   );
 
   const announce = useCallback((message: string) => {
@@ -616,7 +822,7 @@ export function NoteList({
         }
         event.preventDefault();
 
-        if (!canReorder) {
+        if (listMode === 'trash' || !canReorder) {
           return;
         }
 
@@ -703,6 +909,7 @@ export function NoteList({
       onKeyboardSelectNote(nextNote.id);
     },
     [
+      listMode,
       canReorder,
       pinnedNotes,
       unpinnedNotes,
@@ -726,28 +933,56 @@ export function NoteList({
     [onTogglePin, announce],
   );
 
-  const totalCount = pinnedNotes.length + unpinnedNotes.length;
-  const hasReorderableSection = canReorder && (pinnedNotes.length > 1 || unpinnedNotes.length > 1);
+  const isTrashMode = listMode === 'trash';
+  const totalCount = isTrashMode
+    ? trashedNotes.length
+    : pinnedNotes.length + unpinnedNotes.length;
+  const hasReorderableSection =
+    !isTrashMode && canReorder && (pinnedNotes.length > 1 || unpinnedNotes.length > 1);
 
   return (
-    <aside className="sidebar-pane" aria-label="メモ一覧">
+    <aside className="sidebar-pane" aria-label={isTrashMode ? 'ゴミ箱一覧' : 'メモ一覧'}>
       <div className="sidebar-controls">
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={onCreateNew}
-        >
-          <Plus size={18} aria-hidden="true" />
-          <span>新規メモ</span>
-        </button>
+        {isTrashMode ? (
+          <div className="trash-controls-row">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => onListModeChange('active')}
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              <span>通常メモに戻る</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger-outline"
+              disabled={trashCount === 0}
+              onClick={onEmptyTrashRequest}
+            >
+              <Trash2 size={16} aria-hidden="true" />
+              <span>空にする</span>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={onCreateNew}
+          >
+            <Plus size={18} aria-hidden="true" />
+            <span>新規メモ</span>
+          </button>
+        )}
 
         <div className="search-box">
           <Search size={16} aria-hidden="true" />
           <input
+            ref={searchInputRef}
             type="search"
             className="text-input search-input"
-            placeholder="タイトル・タグを検索..."
-            aria-label="タイトル・タグを検索"
+            placeholder={isTrashMode ? 'ゴミ箱内を検索...' : 'タイトル・タグを検索...'}
+            aria-label={isTrashMode ? 'ゴミ箱内を検索' : 'タイトル・タグを検索'}
+            title="検索 (Ctrl / Cmd + K)"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
           />
@@ -770,7 +1005,7 @@ export function NoteList({
           )}
         </div>
 
-        {allTags.length > 0 && (
+        {!isTrashMode && allTags.length > 0 && (
           <div className="tag-filter-row" role="group" aria-label="タグで絞り込み">
             <button
               type="button"
@@ -798,7 +1033,7 @@ export function NoteList({
       </div>
 
       <div className="notes-scroll">
-        {!canReorder && totalCount > 1 && (
+        {!isTrashMode && !canReorder && totalCount > 1 && (
           <p className="reorder-disabled-hint">
             検索・タグ絞り込み中は並び替えできません（ピン止めは操作可能）
           </p>
@@ -806,10 +1041,32 @@ export function NoteList({
 
         {totalCount === 0 ? (
           <div style={{ padding: '2rem 1rem', textAlign: 'center' }} className="hint">
-            {searchQuery || selectedTag
-              ? '一致するメモが見つかりません。'
-              : 'メモがまだありません。「新規メモ」から作成できます。'}
+            {isTrashMode
+              ? searchQuery
+                ? '一致するメモが見つかりません。'
+                : 'ゴミ箱は空です。'
+              : searchQuery || selectedTag
+                ? '一致するメモが見つかりません。'
+                : 'メモがまだありません。「新規メモ」から作成できます。'}
           </div>
+        ) : isTrashMode ? (
+          <ol className="note-section-list" role="list">
+            {trashedNotes.map((note) => (
+              <TrashedNoteCard
+                key={note.id}
+                note={note}
+                isSelected={selectedNoteId === note.id}
+                onSelectNote={onSelectNote}
+                onRestoreNote={onRestoreNote}
+                onPermanentDeleteRequestNote={onPermanentDeleteRequestNote}
+                onRegisterMainBtnRef={registerMainBtnRef}
+                onMainKeyDown={handleMainKeyDown}
+                onRegisterSwipeCloser={registerSwipeCloser}
+                onSwipeOpened={handleSwipeOpened}
+                onCloseAllSwipes={handleCloseAllSwipes}
+              />
+            ))}
+          </ol>
         ) : (
           <>
             {pinnedNotes.length > 0 && (
@@ -854,11 +1111,28 @@ export function NoteList({
         )}
       </div>
 
-      {hasReorderableSection && (
-        <div className="sidebar-footer-hint">
-          長押しドラッグ / Shift + ↑↓ でエリア内を並び替え
-        </div>
-      )}
+      <div className="sidebar-footer-bar">
+        {isTrashMode ? (
+          <div className="sidebar-footer-hint">ゴミ箱のメモは閲覧のみ可能です</div>
+        ) : (
+          <>
+            {hasReorderableSection && (
+              <div className="sidebar-footer-hint">
+                長押しドラッグ / Shift + ↑↓ でエリア内を並び替え
+              </div>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-trash-nav"
+              onClick={() => onListModeChange('trash')}
+            >
+              <Trash2 size={15} aria-hidden="true" />
+              <span>ゴミ箱</span>
+              {trashCount > 0 && <span className="trash-count-badge">{trashCount}</span>}
+            </button>
+          </>
+        )}
+      </div>
     </aside>
   );
 }

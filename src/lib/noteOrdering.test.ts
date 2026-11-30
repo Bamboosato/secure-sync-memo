@@ -7,6 +7,7 @@ import {
   computeReorderUpdate,
   computeTopSortOrder,
   getEffectiveSortOrder,
+  sortTrashedNotes,
   splitAndSortNotes,
 } from './noteOrdering';
 
@@ -139,6 +140,22 @@ describe('noteOrdering', () => {
       'a',
       'c',
       'b',
+    ]);
+  });
+
+  it('sorts trashed notes by updatedAt descending, placing pending null timestamps first and breaking ties by id', () => {
+    const trashed = [
+      makeNote('trash-old', { updatedAtMs: 1000 }),
+      makeNote('trash-tie-b', { updatedAtMs: 2500 }),
+      makeNote('trash-just-deleted', { updatedAtMs: null }),
+      makeNote('trash-tie-a', { updatedAtMs: 2500 }),
+    ];
+
+    expect(sortTrashedNotes(trashed).map((n) => n.id)).toEqual([
+      'trash-just-deleted',
+      'trash-tie-a',
+      'trash-tie-b',
+      'trash-old',
     ]);
   });
 });
