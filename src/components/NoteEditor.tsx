@@ -611,26 +611,15 @@ export function NoteEditor({
               <span>ゴミ箱へ</span>
             </button>
 
-            <div className="editor-actionbar-right">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={onCopyBody}
-                disabled={!body || isDecrypting}
-              >
-                <Copy size={17} aria-hidden="true" />
-                <span>本文コピー</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => onViewModeChange('edit')}
-                disabled={isDecrypting}
-              >
-                <Pencil size={17} aria-hidden="true" />
-                <span>編集</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onViewModeChange('edit')}
+              disabled={isDecrypting}
+            >
+              <Pencil size={17} aria-hidden="true" />
+              <span>編集</span>
+            </button>
           </>
         ) : (
           <>
