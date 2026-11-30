@@ -2,6 +2,8 @@
 
 複数端末（スマートフォン・Windows・Mac）間で安全にメモを同期・管理できる、個人用エンドツーエンド暗号化（E2EE）対応の軽量 PWA（Progressive Web App）です。
 
+- **アプリ URL**: https://memo.bamboosato.com/
+
 詳細な要件・アーキテクチャ設計は [docs/pwa_sync_app_spec.md](./docs/pwa_sync_app_spec.md) を参照してください。
 
 ---
