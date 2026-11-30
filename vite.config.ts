@@ -32,6 +32,30 @@ export default defineConfig({
             purpose: 'any maskable',
           },
         ],
+        shortcuts: [
+          {
+            name: '新規メモを作成',
+            short_name: '新規メモ',
+            description: '新しい暗号化メモをすぐに作成します',
+            url: '/?action=new',
+            icons: [
+              {
+                src: 'pwa-192x192.png',
+                sizes: '192x192',
+                type: 'image/png',
+              },
+            ],
+          },
+        ],
+        share_target: {
+          action: '/',
+          method: 'GET',
+          params: {
+            title: 'share_title',
+            text: 'share_text',
+            url: 'share_url',
+          },
+        },
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],

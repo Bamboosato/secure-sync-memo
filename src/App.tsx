@@ -1,24 +1,42 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type User, onAuthStateChanged } from 'firebase/auth';
-import { Lock, RefreshCw, Settings } from 'lucide-react';
+import type { Timestamp } from 'firebase/firestore';
+import { Lock, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
-import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { LoginScreen } from './components/LoginScreen';
-import { NoteEditor } from './components/NoteEditor';
-import { NoteList } from './components/NoteList';
+import { type EditorViewMode, NoteEditor } from './components/NoteEditor';
+import { NoteList, type NoteListMode } from './components/NoteList';
 import { SettingsDialog, type SyncMode } from './components/SettingsDialog';
 import { SetupEncryptionScreen } from './components/SetupEncryptionScreen';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
+import {
+  type ToastAction,
+  ToastContainer,
+  type ToastItem,
+  type ToastTone,
+} from './components/ToastContainer';
 import { UnlockScreen } from './components/UnlockScreen';
 import { UpdateBanner } from './components/UpdateBanner';
+import { copyTextToClipboard, initCopyCommandHandler } from './lib/clipboard';
 import { verifyKeyCheck } from './lib/crypto';
 import { clearCachedDek, loadCachedDek, saveCachedDek } from './lib/dekCache';
 import { auth, secureSignOut } from './lib/firebase';
 import { initFormValidationSync } from './lib/formValidation';
 import {
+  type PendingLaunchIntent,
+  captureLaunchIntentFromWindow,
+  clearStoredLaunchIntent,
+} from './lib/launchParams';
+import { toggleMarkdownChecklistLine } from './lib/markdown';
+import { matchAppShortcut } from './lib/shortcuts';
+import {
   type NoteListItem,
   decryptNoteBody,
+  emptyTrash,
+  permanentlyDeleteNote,
   refreshNotesOnce,
+  restoreNote,
   saveNote,
   softDeleteNote,
   subscribeToNotes,
@@ -29,11 +47,21 @@ import {
   computeReorderUpdate,
   computeTopSortOrder,
   getEffectiveSortOrder,
+  sortTrashedNotes,
   splitAndSortNotes,
 } from './lib/noteOrdering';
 import { type UserKeyDocument, fetchUserKeyDoc } from './lib/userKey';
 
 const SYNC_MODE_STORAGE_KEY = 'secure-sync-memo:sync-mode';
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'secure-sync-memo:sidebar-collapsed';
+
+interface ConfirmRequest {
+  title: string;
+  message: ReactNode;
+  confirmLabel: string;
+  tone: 'danger' | 'primary';
+  onConfirm: () => void;
+}
 
 function loadInitialSyncMode(): SyncMode {
   try {
@@ -41,6 +69,14 @@ function loadInitialSyncMode(): SyncMode {
     return saved === 'auto' ? 'auto' : 'manual';
   } catch {
     return 'manual';
+  }
+}
+
+function loadInitialSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 
@@ -60,12 +96,20 @@ export function App() {
 
   const [notes, setNotes] = useState<NoteListItem[]>([]);
   const [notesError, setNotesError] = useState<string | null>(null);
+  const [listMode, setListMode] = useState<NoteListMode>('active');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
 
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [isNewDraft, setIsNewDraft] = useState(false);
   const [mobileView, setMobileView] = useState<'list' | 'editor'>('list');
+  const [editorViewMode, setEditorViewMode] = useState<EditorViewMode>('preview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(loadInitialSidebarCollapsed);
+  const [canSplitView, setCanSplitView] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : false,
+  );
 
   const [draftTitle, setDraftTitle] = useState('');
   const [draftTags, setDraftTags] = useState<string[]>([]);
@@ -78,13 +122,68 @@ export function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
+  const [isChecklistSavePending, setIsChecklistSavePending] = useState(false);
+  const [pendingLaunchIntent, setPendingLaunchIntent] = useState<PendingLaunchIntent | null>(
+    () => captureLaunchIntentFromWindow(),
+  );
 
   const decryptSeqRef = useRef(0);
   const authSeqRef = useRef(0);
+  const toastSeqRef = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastDecryptedRef = useRef<{ id: string; iv: string; ciphertext: string } | null>(null);
   const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
+  const checklistSaveTimerRef = useRef<number | null>(null);
+  const checklistPendingRef = useRef<{
+    noteId: string;
+    title: string;
+    tags: string[];
+    body: string;
+    isPinned: boolean;
+    sortOrder: number;
+    existingCreatedAt: Timestamp | null;
+  } | null>(null);
+  const selectedNoteIdRef = useRef<string | null>(null);
+  selectedNoteIdRef.current = selectedNoteId;
+  const isNewDraftRef = useRef(false);
+  isNewDraftRef.current = isNewDraft;
+
+  const cancelChecklistSave = useCallback(() => {
+    if (checklistSaveTimerRef.current !== null) {
+      window.clearTimeout(checklistSaveTimerRef.current);
+      checklistSaveTimerRef.current = null;
+    }
+    checklistPendingRef.current = null;
+    setIsChecklistSavePending(false);
+  }, []);
+
+  const pushToast = useCallback(
+    (
+      message: string,
+      tone: ToastTone = 'info',
+      options?: { action?: ToastAction; durationMs?: number },
+    ) => {
+      const id = `toast-${++toastSeqRef.current}`;
+      setToasts((prev) => [
+        ...prev.slice(-1),
+        {
+          id,
+          message,
+          tone,
+          action: options?.action,
+          durationMs: options?.durationMs,
+        },
+      ]);
+    },
+    [],
+  );
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const {
     needRefresh: [needRefresh, setNeedRefresh],
@@ -108,28 +207,42 @@ export function App() {
     };
   }, []);
 
-  const handleApplyAppUpdate = useCallback(async () => {
+  const applyUpdateNow = useCallback(async () => {
     if (isUpdatingApp) return;
-    if (isDirty && !window.confirm('未保存の変更があります。破棄してアプリを更新しますか？')) {
-      return;
-    }
-
     setIsUpdatingApp(true);
     try {
       await updateServiceWorker(true);
     } catch {
       setIsUpdatingApp(false);
     }
-  }, [isUpdatingApp, isDirty, updateServiceWorker]);
+  }, [isUpdatingApp, updateServiceWorker]);
+
+  const handleApplyAppUpdate = useCallback(() => {
+    if (isUpdatingApp) return;
+    if (isDirty) {
+      setConfirmRequest({
+        title: 'アプリを更新しますか？',
+        message: '未保存の変更があります。破棄してアプリを更新しますか？',
+        confirmLabel: '破棄して更新',
+        tone: 'danger',
+        onConfirm: () => void applyUpdateNow(),
+      });
+      return;
+    }
+    void applyUpdateNow();
+  }, [isUpdatingApp, isDirty, applyUpdateNow]);
 
   const clearSessionState = useCallback(() => {
+    cancelChecklistSave();
     lastDecryptedRef.current = null;
     setDek(null);
     setRememberDevice(false);
     setKeyDoc(null);
     setNotes([]);
+    setListMode('active');
     setSelectedNoteId(null);
     setIsNewDraft(false);
+    setEditorViewMode('preview');
     setDraftTitle('');
     setDraftTags([]);
     setDraftBody('');
@@ -139,11 +252,16 @@ export function App() {
     setNotesError(null);
     setMobileView('list');
     setSettingsOpen(false);
-    setDeleteTarget(null);
-  }, []);
+    setConfirmRequest(null);
+    setToasts([]);
+  }, [cancelChecklistSave]);
 
   useEffect(() => {
     return initFormValidationSync(document.body);
+  }, []);
+
+  useEffect(() => {
+    return initCopyCommandHandler();
   }, []);
 
   useEffect(() => {
@@ -231,7 +349,7 @@ export function App() {
 
   // Decrypt selected note whenever selection changes or remote update arrives while clean.
   useEffect(() => {
-    if (!dek || !selectedNote || isNewDraft || isDirty) {
+    if (!dek || !selectedNote || isNewDraft || isDirty || isChecklistSavePending) {
       return;
     }
 
@@ -272,11 +390,21 @@ export function App() {
         );
         setIsDecrypting(false);
       });
-  }, [dek, selectedNote, isNewDraft, isDirty]);
+  }, [dek, selectedNote, isNewDraft, isDirty, isChecklistSavePending]);
+
+  const activeNotes = useMemo(
+    () => notes.filter((n) => !n.isDeleted),
+    [notes],
+  );
+
+  const trashedNotes = useMemo(
+    () => sortTrashedNotes(notes.filter((n) => n.isDeleted)),
+    [notes],
+  );
 
   const { pinnedNotes: allPinnedNotes, unpinnedNotes: allUnpinnedNotes } = useMemo(
-    () => splitAndSortNotes(notes),
-    [notes],
+    () => splitAndSortNotes(activeNotes),
+    [activeNotes],
   );
 
   const handleSyncModeChange = (mode: SyncMode) => {
@@ -288,56 +416,199 @@ export function App() {
     }
   };
 
-  const handleSaveNote = useCallback(async () => {
-    if (!user || !dek || (!selectedNoteId && !isNewDraft) || isSaving || isDecrypting) {
-      return;
+  const flushChecklistSave = useCallback(async () => {
+    if (checklistSaveTimerRef.current !== null) {
+      window.clearTimeout(checklistSaveTimerRef.current);
+      checklistSaveTimerRef.current = null;
     }
 
-    const targetIsPinned = isNewDraft ? draftIsPinned : (selectedNote?.isPinned ?? draftIsPinned);
-    const targetSortOrder =
-      !isNewDraft && selectedNote
-        ? getEffectiveSortOrder(selectedNote)
-        : computeTopSortOrder(targetIsPinned ? allPinnedNotes : allUnpinnedNotes);
+    const pending = checklistPendingRef.current;
+    if (!pending) {
+      setIsChecklistSavePending(false);
+      return;
+    }
+    checklistPendingRef.current = null;
+
+    if (!user || !dek) {
+      setIsChecklistSavePending(false);
+      return;
+    }
 
     setIsSaving(true);
     setNotesError(null);
     try {
-      const savedId = await saveNote(
+      await saveNote(
         user.uid,
         {
-          id: selectedNoteId ?? undefined,
-          title: draftTitle,
-          tags: draftTags,
-          body: draftBody,
-          isPinned: targetIsPinned,
-          sortOrder: targetSortOrder,
-          existingCreatedAt: selectedNote?.createdAt ?? null,
+          id: pending.noteId,
+          title: pending.title,
+          tags: pending.tags,
+          body: pending.body,
+          isPinned: pending.isPinned,
+          sortOrder: pending.sortOrder,
+          existingCreatedAt: pending.existingCreatedAt,
         },
         dek,
       );
-      setSelectedNoteId(savedId);
-      setIsNewDraft(false);
-      setIsDirty(false);
     } catch {
-      setNotesError('メモの保存・暗号化に失敗しました。');
+      if (selectedNoteIdRef.current === pending.noteId && !isNewDraftRef.current) {
+        setIsDirty(true);
+      }
+      setNotesError('チェックリストの保存・暗号化に失敗しました。');
     } finally {
       setIsSaving(false);
+      if (!checklistPendingRef.current) {
+        setIsChecklistSavePending(false);
+      }
     }
-  }, [
-    user,
-    dek,
-    selectedNoteId,
-    isNewDraft,
-    isSaving,
-    isDecrypting,
-    draftTitle,
-    draftTags,
-    draftBody,
-    draftIsPinned,
-    selectedNote,
-    allPinnedNotes,
-    allUnpinnedNotes,
-  ]);
+  }, [user, dek]);
+
+  const handleToggleChecklistLine = useCallback(
+    (lineIndex: number) => {
+      if (isDecrypting || decryptError) return;
+      const nextBody = toggleMarkdownChecklistLine(draftBody, lineIndex);
+      if (nextBody === draftBody) return;
+
+      setDraftBody(nextBody);
+
+      if (isNewDraft || isDirty || !selectedNoteId) {
+        setIsDirty(true);
+        return;
+      }
+
+      const targetIsPinned = selectedNote?.isPinned ?? draftIsPinned;
+      const targetSortOrder = selectedNote
+        ? getEffectiveSortOrder(selectedNote)
+        : computeTopSortOrder(targetIsPinned ? allPinnedNotes : allUnpinnedNotes);
+
+      checklistPendingRef.current = {
+        noteId: selectedNoteId,
+        title: draftTitle,
+        tags: draftTags,
+        body: nextBody,
+        isPinned: targetIsPinned,
+        sortOrder: targetSortOrder,
+        existingCreatedAt: selectedNote?.createdAt ?? null,
+      };
+      setIsChecklistSavePending(true);
+
+      if (checklistSaveTimerRef.current !== null) {
+        window.clearTimeout(checklistSaveTimerRef.current);
+      }
+      checklistSaveTimerRef.current = window.setTimeout(() => {
+        checklistSaveTimerRef.current = null;
+        void flushChecklistSave();
+      }, 600);
+    },
+    [
+      isDecrypting,
+      decryptError,
+      draftBody,
+      isNewDraft,
+      isDirty,
+      selectedNoteId,
+      selectedNote,
+      draftIsPinned,
+      draftTitle,
+      draftTags,
+      allPinnedNotes,
+      allUnpinnedNotes,
+      flushChecklistSave,
+    ],
+  );
+
+  const handleViewModeChange = useCallback(
+    (mode: EditorViewMode) => {
+      if (mode !== 'preview' && checklistPendingRef.current) {
+        void flushChecklistSave();
+      }
+      setEditorViewMode(mode);
+    },
+    [flushChecklistSave],
+  );
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCopyBody = useCallback(async () => {
+    if (!draftBody || isDecrypting) return;
+    const ok = await copyTextToClipboard(draftBody);
+    if (ok) {
+      pushToast('本文をコピーしました', 'success');
+    } else {
+      pushToast('コピーに失敗しました', 'error');
+    }
+  }, [draftBody, isDecrypting, pushToast]);
+
+  const handleSaveNote = useCallback(
+    async (options?: { source?: 'manual' | 'auto' }) => {
+      if (!user || !dek || (!selectedNoteId && !isNewDraft) || isSaving || isDecrypting) {
+        return;
+      }
+
+      cancelChecklistSave();
+      const source = options?.source ?? 'manual';
+      const targetIsPinned = isNewDraft ? draftIsPinned : (selectedNote?.isPinned ?? draftIsPinned);
+      const targetSortOrder =
+        !isNewDraft && selectedNote
+          ? getEffectiveSortOrder(selectedNote)
+          : computeTopSortOrder(targetIsPinned ? allPinnedNotes : allUnpinnedNotes);
+
+      setIsSaving(true);
+      setNotesError(null);
+      try {
+        const savedId = await saveNote(
+          user.uid,
+          {
+            id: selectedNoteId ?? undefined,
+            title: draftTitle,
+            tags: draftTags,
+            body: draftBody,
+            isPinned: targetIsPinned,
+            sortOrder: targetSortOrder,
+            existingCreatedAt: selectedNote?.createdAt ?? null,
+          },
+          dek,
+        );
+        setSelectedNoteId(savedId);
+        setIsNewDraft(false);
+        setIsDirty(false);
+        if (source === 'manual') {
+          pushToast('メモを保存しました', 'success');
+        }
+      } catch {
+        setNotesError('メモの保存・暗号化に失敗しました。');
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [
+      user,
+      dek,
+      selectedNoteId,
+      isNewDraft,
+      isSaving,
+      isDecrypting,
+      cancelChecklistSave,
+      draftTitle,
+      draftTags,
+      draftBody,
+      draftIsPinned,
+      selectedNote,
+      allPinnedNotes,
+      allUnpinnedNotes,
+      pushToast,
+    ],
+  );
 
   // Optional auto-save debounce when syncMode === 'auto'
   useEffect(() => {
@@ -352,30 +623,49 @@ export function App() {
     }
 
     const timer = window.setTimeout(() => {
-      void handleSaveNote();
+      void handleSaveNote({ source: 'auto' });
     }, 2000);
 
     return () => window.clearTimeout(timer);
   }, [syncMode, isDirty, isSaving, isDecrypting, selectedNoteId, isNewDraft, handleSaveNote]);
 
-  const confirmLeaveDirtyIfNeeded = (): boolean => {
-    if (!isDirty) return true;
-    return window.confirm('未保存の変更があります。破棄して移動しますか？');
-  };
+  const runWithDirtyCheck = useCallback(
+    (action: () => void) => {
+      if (!isDirty) {
+        action();
+        return;
+      }
+      setConfirmRequest({
+        title: '未保存の変更があります',
+        message: '未保存の変更があります。破棄して移動しますか？',
+        confirmLabel: '破棄して移動',
+        tone: 'danger',
+        onConfirm: action,
+      });
+    },
+    [isDirty],
+  );
+
+  const selectNoteDirectly = useCallback(
+    (noteId: string) => {
+      void flushChecklistSave();
+      lastDecryptedRef.current = null;
+      setIsNewDraft(false);
+      setIsDirty(false);
+      setDecryptError(null);
+      setSelectedNoteId(noteId);
+      setEditorViewMode('preview');
+      setMobileView('editor');
+    },
+    [flushChecklistSave],
+  );
 
   const handleSelectNote = (noteId: string) => {
     if (noteId === selectedNoteId && !isNewDraft) {
       setMobileView('editor');
       return;
     }
-    if (!confirmLeaveDirtyIfNeeded()) return;
-
-    lastDecryptedRef.current = null;
-    setIsNewDraft(false);
-    setIsDirty(false);
-    setDecryptError(null);
-    setSelectedNoteId(noteId);
-    setMobileView('editor');
+    runWithDirtyCheck(() => selectNoteDirectly(noteId));
   };
 
   const handleKeyboardSelectNote = useCallback(
@@ -383,42 +673,201 @@ export function App() {
       if (isDirty) return;
       if (noteId === selectedNoteId && !isNewDraft) return;
 
+      void flushChecklistSave();
       lastDecryptedRef.current = null;
       setIsNewDraft(false);
       setDecryptError(null);
       setSelectedNoteId(noteId);
+      setEditorViewMode('preview');
     },
-    [isDirty, selectedNoteId, isNewDraft],
+    [isDirty, selectedNoteId, isNewDraft, flushChecklistSave],
   );
 
-  const handleCreateNew = () => {
-    if (!confirmLeaveDirtyIfNeeded()) return;
+  const createNewDirectly = useCallback(
+    (initial?: { title?: string; body?: string }) => {
+      void flushChecklistSave();
+      decryptSeqRef.current += 1;
+      lastDecryptedRef.current = null;
+      setListMode('active');
+      setSelectedNoteId(null);
+      setIsNewDraft(true);
+      setEditorViewMode('edit');
+      setDraftTitle(initial?.title ?? '');
+      setDraftTags([]);
+      setDraftBody(initial?.body ?? '');
+      setDraftIsPinned(false);
+      setDecryptError(null);
+      setIsDecrypting(false);
+      setIsDirty(true);
+      setMobileView('editor');
+    },
+    [flushChecklistSave],
+  );
 
-    decryptSeqRef.current += 1;
-    lastDecryptedRef.current = null;
-    setSelectedNoteId(null);
-    setIsNewDraft(true);
-    setDraftTitle('');
-    setDraftTags([]);
-    setDraftBody('');
-    setDraftIsPinned(false);
-    setDecryptError(null);
-    setIsDecrypting(false);
-    setIsDirty(true);
-    setMobileView('editor');
-  };
+  const handleCreateNew = useCallback(() => {
+    runWithDirtyCheck(() => createNewDirectly());
+  }, [runWithDirtyCheck, createNewDirectly]);
 
-  const handleConfirmDelete = useCallback(async () => {
-    if (!user || !deleteTarget) return;
-    const deletingId = deleteTarget.id;
+  const handleListModeChange = useCallback(
+    (nextMode: NoteListMode) => {
+      if (nextMode === listMode) return;
+      runWithDirtyCheck(() => {
+        void flushChecklistSave();
+        decryptSeqRef.current += 1;
+        lastDecryptedRef.current = null;
+        setListMode(nextMode);
+        setSelectedNoteId(null);
+        setIsNewDraft(false);
+        setEditorViewMode('preview');
+        setDraftTitle('');
+        setDraftTags([]);
+        setDraftBody('');
+        setDraftIsPinned(false);
+        setIsDirty(false);
+        setDecryptError(null);
+        setIsDecrypting(false);
+        setSearchQuery('');
+        setSelectedTag(null);
+        setMobileView('list');
+      });
+    },
+    [listMode, runWithDirtyCheck, flushChecklistSave],
+  );
+
+  const handleRestoreNote = useCallback(
+    async (noteId: string) => {
+      if (!user) return;
+      setNotesError(null);
+      try {
+        await restoreNote(user.uid, noteId);
+        if (noteId === selectedNoteId && listMode === 'trash') {
+          lastDecryptedRef.current = null;
+          setSelectedNoteId(null);
+          setIsNewDraft(false);
+          setEditorViewMode('preview');
+          setDraftTitle('');
+          setDraftTags([]);
+          setDraftBody('');
+          setDraftIsPinned(false);
+          setIsDirty(false);
+          setMobileView('list');
+        }
+        pushToast('メモを復元しました', 'success');
+      } catch {
+        setNotesError('メモの復元に失敗しました。');
+      }
+    },
+    [user, selectedNoteId, listMode, pushToast],
+  );
+
+  const executeDeleteNote = useCallback(
+    async (deletingId: string) => {
+      if (!user) return;
+      if (checklistPendingRef.current?.noteId === deletingId) {
+        cancelChecklistSave();
+      }
+      setNotesError(null);
+      try {
+        await softDeleteNote(user.uid, deletingId);
+        if (deletingId === selectedNoteId) {
+          lastDecryptedRef.current = null;
+          setSelectedNoteId(null);
+          setIsNewDraft(false);
+          setEditorViewMode('preview');
+          setDraftTitle('');
+          setDraftTags([]);
+          setDraftBody('');
+          setDraftIsPinned(false);
+          setIsDirty(false);
+          setMobileView('list');
+        }
+        pushToast('ゴミ箱へ移動しました', 'info', {
+          action: {
+            label: '元に戻す',
+            onClick: () => void handleRestoreNote(deletingId),
+          },
+        });
+      } catch {
+        setNotesError('メモのゴミ箱移動に失敗しました。');
+      }
+    },
+    [user, selectedNoteId, pushToast, cancelChecklistSave, handleRestoreNote],
+  );
+
+  const requestDeleteNote = useCallback(
+    (noteId: string, noteTitle: string) => {
+      setConfirmRequest({
+        title: 'ゴミ箱へ移動しますか？',
+        message: (
+          <>
+            「<strong>{noteTitle || '無題のメモ'}</strong>」をゴミ箱へ移動します。あとからゴミ箱から復元できます。
+          </>
+        ),
+        confirmLabel: 'ゴミ箱へ移動',
+        tone: 'danger',
+        onConfirm: () => void executeDeleteNote(noteId),
+      });
+    },
+    [executeDeleteNote],
+  );
+
+  const executePermanentDeleteNote = useCallback(
+    async (deletingId: string) => {
+      if (!user) return;
+      if (checklistPendingRef.current?.noteId === deletingId) {
+        cancelChecklistSave();
+      }
+      setNotesError(null);
+      try {
+        await permanentlyDeleteNote(user.uid, deletingId);
+        if (deletingId === selectedNoteId) {
+          lastDecryptedRef.current = null;
+          setSelectedNoteId(null);
+          setIsNewDraft(false);
+          setEditorViewMode('preview');
+          setDraftTitle('');
+          setDraftTags([]);
+          setDraftBody('');
+          setDraftIsPinned(false);
+          setIsDirty(false);
+          setMobileView('list');
+        }
+        pushToast('メモを完全に削除しました', 'info');
+      } catch {
+        setNotesError('メモの完全削除に失敗しました。');
+      }
+    },
+    [user, selectedNoteId, pushToast, cancelChecklistSave],
+  );
+
+  const requestPermanentDeleteNote = useCallback(
+    (noteId: string, noteTitle: string) => {
+      setConfirmRequest({
+        title: '完全に削除しますか？',
+        message: (
+          <>
+            「<strong>{noteTitle || '無題のメモ'}</strong>」を完全に削除します。この操作は取り消せません。
+          </>
+        ),
+        confirmLabel: '完全に削除',
+        tone: 'danger',
+        onConfirm: () => void executePermanentDeleteNote(noteId),
+      });
+    },
+    [executePermanentDeleteNote],
+  );
+
+  const executeEmptyTrash = useCallback(async () => {
+    if (!user || trashedNotes.length === 0) return;
+    const targetIds = trashedNotes.map((n) => n.id);
     setNotesError(null);
     try {
-      await softDeleteNote(user.uid, deletingId);
-      setDeleteTarget(null);
-      if (deletingId === selectedNoteId) {
+      await emptyTrash(user.uid, targetIds);
+      if (selectedNoteId && targetIds.includes(selectedNoteId)) {
         lastDecryptedRef.current = null;
         setSelectedNoteId(null);
         setIsNewDraft(false);
+        setEditorViewMode('preview');
         setDraftTitle('');
         setDraftTags([]);
         setDraftBody('');
@@ -426,10 +875,22 @@ export function App() {
         setIsDirty(false);
         setMobileView('list');
       }
+      pushToast('ゴミ箱を空にしました', 'info');
     } catch {
-      setNotesError('メモの削除に失敗しました。');
+      setNotesError('ゴミ箱を空にできませんでした。');
     }
-  }, [user, deleteTarget, selectedNoteId]);
+  }, [user, trashedNotes, selectedNoteId, pushToast]);
+
+  const requestEmptyTrash = useCallback(() => {
+    if (trashedNotes.length === 0) return;
+    setConfirmRequest({
+      title: 'ゴミ箱を空にしますか？',
+      message: `ゴミ箱内の ${trashedNotes.length} 件のメモをすべて完全に削除します。この操作は取り消せません。`,
+      confirmLabel: 'すべて完全に削除',
+      tone: 'danger',
+      onConfirm: () => void executeEmptyTrash(),
+    });
+  }, [trashedNotes.length, executeEmptyTrash]);
 
   const handleManualRefresh = async () => {
     if (!user || isRefreshing) return;
@@ -438,6 +899,7 @@ export function App() {
     try {
       const latest = await refreshNotesOnce(user.uid);
       setNotes(latest);
+      pushToast('最新のメモを取得しました', 'success');
     } catch {
       setNotesError('最新の同期取得に失敗しました。');
     } finally {
@@ -446,19 +908,24 @@ export function App() {
   };
 
   const handleLockNow = () => {
+    void flushChecklistSave();
     void clearCachedDek(user?.uid);
     lastDecryptedRef.current = null;
     setDek(null);
     setRememberDevice(false);
     setNotes([]);
+    setListMode('active');
     setSelectedNoteId(null);
     setIsNewDraft(false);
+    setEditorViewMode('preview');
     setDraftTitle('');
     setDraftTags([]);
     setDraftBody('');
     setDraftIsPinned(false);
     setIsDirty(false);
     setMobileView('list');
+    setConfirmRequest(null);
+    setToasts([]);
   };
 
   const handleRememberDeviceChange = useCallback(
@@ -477,24 +944,26 @@ export function App() {
   );
 
   const handleSignOut = () => {
+    clearStoredLaunchIntent();
+    setPendingLaunchIntent(null);
     void secureSignOut(clearSessionState);
   };
 
   const allTags = useMemo(() => {
     const tagSet = new Set<string>();
-    for (const note of notes) {
+    for (const note of activeNotes) {
       for (const tag of note.tags) {
         tagSet.add(tag);
       }
     }
     return Array.from(tagSet).sort((a, b) => a.localeCompare(b, 'ja'));
-  }, [notes]);
+  }, [activeNotes]);
 
   const isFiltering = Boolean(searchQuery.trim() || selectedTag);
 
   const filterNote = useCallback(
     (note: NoteListItem) => {
-      if (selectedTag && !note.tags.includes(selectedTag)) {
+      if (listMode === 'active' && selectedTag && !note.tags.includes(selectedTag)) {
         return false;
       }
       const q = searchQuery.trim().toLowerCase();
@@ -503,7 +972,7 @@ export function App() {
       const tagMatch = note.tags.some((t) => t.toLowerCase().includes(q));
       return titleMatch || tagMatch;
     },
-    [searchQuery, selectedTag],
+    [listMode, searchQuery, selectedTag],
   );
 
   const filteredPinnedNotes = useMemo(
@@ -514,6 +983,11 @@ export function App() {
   const filteredUnpinnedNotes = useMemo(
     () => allUnpinnedNotes.filter(filterNote),
     [allUnpinnedNotes, filterNote],
+  );
+
+  const filteredTrashedNotes = useMemo(
+    () => trashedNotes.filter(filterNote),
+    [trashedNotes, filterNote],
   );
 
   const handleTogglePinNote = useCallback(
@@ -529,10 +1003,15 @@ export function App() {
       if (noteId === selectedNoteId && !isNewDraft) {
         setDraftIsPinned(nextPinned);
       }
+      if (checklistPendingRef.current?.noteId === noteId) {
+        checklistPendingRef.current.isPinned = nextPinned;
+        checklistPendingRef.current.sortOrder = nextSortOrder;
+      }
 
       setNotesError(null);
       try {
         await updateNotePinState(user.uid, noteId, nextPinned, nextSortOrder);
+        pushToast(nextPinned ? 'ピン止めしました' : 'ピン止めを解除しました', 'info');
       } catch {
         if (noteId === selectedNoteId && !isNewDraft) {
           setDraftIsPinned(target.isPinned);
@@ -540,7 +1019,7 @@ export function App() {
         setNotesError('ピン止め状態の更新に失敗しました。');
       }
     },
-    [user, notes, allPinnedNotes, allUnpinnedNotes, selectedNoteId, isNewDraft],
+    [user, notes, allPinnedNotes, allUnpinnedNotes, selectedNoteId, isNewDraft, pushToast],
   );
 
   const handleToggleEditorPin = useCallback(() => {
@@ -575,9 +1054,122 @@ export function App() {
     [notes],
   );
 
+  const hasSelection = Boolean(selectedNoteId || isNewDraft);
+  const isSelectedNoteTrashed = Boolean(selectedNote?.isDeleted && !isNewDraft);
+  const isUnlocked = Boolean(user && keyDoc && dek);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const syncSplitCapability = () => {
+      setCanSplitView(mq.matches);
+      if (!mq.matches) {
+        setEditorViewMode((prev) => (prev === 'split' ? 'edit' : prev));
+      }
+    };
+    syncSplitCapability();
+    mq.addEventListener('change', syncSplitCapability);
+    return () => mq.removeEventListener('change', syncSplitCapability);
+  }, []);
+
+  useEffect(() => {
+    if (!isDirty && !isChecklistSavePending) {
+      return;
+    }
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty, isChecklistSavePending]);
+
+  useEffect(() => {
+    if (!isUnlocked || !pendingLaunchIntent) {
+      return;
+    }
+
+    const intent = pendingLaunchIntent;
+    setPendingLaunchIntent(null);
+    clearStoredLaunchIntent();
+
+    if (intent.type === 'new') {
+      createNewDirectly();
+    } else {
+      createNewDirectly({ title: intent.title, body: intent.body });
+      pushToast('共有されたテキストを下書きに取り込みました', 'info');
+    }
+  }, [isUnlocked, pendingLaunchIntent, createNewDirectly, pushToast]);
+
+  useEffect(() => {
+    if (!isUnlocked) {
+      return;
+    }
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      const action = matchAppShortcut(e, {
+        hasOpenModal:
+          settingsOpen ||
+          confirmRequest !== null ||
+          Boolean(document.querySelector('dialog:modal')),
+        hasSelection: hasSelection && !isSelectedNoteTrashed,
+        isSearchFocused: document.activeElement === searchInputRef.current,
+        hasSearchQuery: Boolean(searchQuery),
+      });
+
+      if (!action) {
+        return;
+      }
+
+      if (action === 'save') {
+        e.preventDefault();
+        void handleSaveNote({ source: 'manual' });
+      } else if (action === 'focus-search') {
+        e.preventDefault();
+        setSidebarCollapsed(false);
+        setMobileView('list');
+        window.requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
+      } else if (action === 'toggle-view-mode') {
+        e.preventDefault();
+        handleViewModeChange(editorViewMode === 'preview' ? 'edit' : 'preview');
+      } else if (action === 'new-note') {
+        e.preventDefault();
+        handleCreateNew();
+      } else if (action === 'clear-search') {
+        e.preventDefault();
+        setSearchQuery('');
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [
+    isUnlocked,
+    settingsOpen,
+    confirmRequest,
+    hasSelection,
+    isSelectedNoteTrashed,
+    searchQuery,
+    editorViewMode,
+    handleSaveNote,
+    handleCreateNew,
+    handleViewModeChange,
+  ]);
+
   const renderWithUpdateBanner = (content: ReactNode) => (
     <>
       {content}
+      <ToastContainer
+        toasts={toasts}
+        suppressForModal={settingsOpen || confirmRequest !== null}
+        hasUpdateBanner={needRefresh}
+        onDismiss={dismissToast}
+      />
       <UpdateBanner
         visible={needRefresh}
         isUpdating={isUpdatingApp}
@@ -657,19 +1249,27 @@ export function App() {
     );
   }
 
-  const hasSelection = Boolean(selectedNoteId || isNewDraft);
-
   return renderWithUpdateBanner(
     <div className="app-shell">
       <header className="app-header">
         <div className="app-header-left">
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon desktop-only"
+            onClick={toggleSidebarCollapsed}
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? 'サイドバーを表示' : 'サイドバーを折りたたむ'}
+            title={sidebarCollapsed ? 'サイドバーを表示' : 'サイドバーを折りたたむ'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          </button>
           <Lock size={18} aria-hidden="true" style={{ color: 'var(--color-brand)', flexShrink: 0 }} />
           <span className="app-logo-text">Secure Sync Memo</span>
           <SyncStatusBadge
             isOnline={isOnline}
             isDirty={isDirty}
             isSaving={isSaving}
-            hasPendingWrites={anyPendingWrites}
+            hasPendingWrites={anyPendingWrites || isChecklistSavePending}
           />
         </div>
 
@@ -713,22 +1313,36 @@ export function App() {
         </div>
       )}
 
-      <main className="workspace" data-mobile-view={mobileView}>
+      <main
+        className="workspace"
+        data-mobile-view={mobileView}
+        data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+      >
         <NoteList
+          listMode={listMode}
           pinnedNotes={filteredPinnedNotes}
           unpinnedNotes={filteredUnpinnedNotes}
+          trashedNotes={filteredTrashedNotes}
+          trashCount={trashedNotes.length}
           selectedNoteId={selectedNoteId}
           searchQuery={searchQuery}
           selectedTag={selectedTag}
           allTags={allTags}
           canReorder={!isFiltering}
+          searchInputRef={searchInputRef}
+          onListModeChange={handleListModeChange}
           onSearchChange={setSearchQuery}
           onSelectTag={setSelectedTag}
           onSelectNote={handleSelectNote}
           onKeyboardSelectNote={handleKeyboardSelectNote}
           onCreateNew={handleCreateNew}
           onTogglePin={(noteId) => void handleTogglePinNote(noteId)}
-          onDeleteRequestNote={(note) => setDeleteTarget({ id: note.id, title: note.title })}
+          onDeleteRequestNote={(note) => requestDeleteNote(note.id, note.title)}
+          onRestoreNote={(noteId) => void handleRestoreNote(noteId)}
+          onPermanentDeleteRequestNote={(note) =>
+            requestPermanentDeleteNote(note.id, note.title)
+          }
+          onEmptyTrashRequest={requestEmptyTrash}
           onReorderNotes={(section, activeId, overId) =>
             void handleReorderNotes(section, activeId, overId)
           }
@@ -739,13 +1353,21 @@ export function App() {
           noteId={selectedNoteId}
           isNewDraft={isNewDraft}
           isPinned={draftIsPinned}
+          isTrashView={listMode === 'trash'}
+          isTrashedNote={isSelectedNoteTrashed}
+          canSplitView={canSplitView}
+          viewMode={editorViewMode}
           title={draftTitle}
           tags={draftTags}
+          allTags={allTags}
           body={draftBody}
+          createdAt={selectedNote?.createdAt ?? null}
+          updatedAt={selectedNote?.updatedAt ?? null}
           isDirty={isDirty}
           isSaving={isSaving}
           isDecrypting={isDecrypting}
           decryptError={decryptError}
+          onViewModeChange={handleViewModeChange}
           onTitleChange={(value) => {
             setDraftTitle(value);
             setIsDirty(true);
@@ -758,26 +1380,42 @@ export function App() {
             setDraftBody(value);
             setIsDirty(true);
           }}
+          onToggleChecklistLine={handleToggleChecklistLine}
+          onCopyBody={() => void handleCopyBody()}
           onTogglePin={handleToggleEditorPin}
-          onSave={() => void handleSaveNote()}
+          onSave={() => void handleSaveNote({ source: 'manual' })}
           onDeleteRequest={() => {
             if (selectedNoteId) {
-              setDeleteTarget({
-                id: selectedNoteId,
-                title: draftTitle || selectedNote?.title || '',
-              });
+              requestDeleteNote(selectedNoteId, draftTitle || selectedNote?.title || '');
             }
           }}
+          onRestore={() => {
+            if (selectedNoteId) {
+              void handleRestoreNote(selectedNoteId);
+            }
+          }}
+          onPermanentDeleteRequest={() => {
+            if (selectedNoteId) {
+              requestPermanentDeleteNote(
+                selectedNoteId,
+                draftTitle || selectedNote?.title || '',
+              );
+            }
+          }}
+          onBackToActiveList={() => handleListModeChange('active')}
           onBackToList={() => setMobileView('list')}
           onCreateNew={handleCreateNew}
         />
       </main>
 
-      <ConfirmDeleteDialog
-        open={deleteTarget !== null}
-        noteTitle={deleteTarget?.title ?? ''}
-        onConfirm={() => void handleConfirmDelete()}
-        onClose={() => setDeleteTarget(null)}
+      <ConfirmDialog
+        open={confirmRequest !== null}
+        title={confirmRequest?.title ?? ''}
+        message={confirmRequest?.message ?? ''}
+        confirmLabel={confirmRequest?.confirmLabel ?? '実行'}
+        tone={confirmRequest?.tone ?? 'danger'}
+        onConfirm={() => confirmRequest?.onConfirm()}
+        onClose={() => setConfirmRequest(null)}
       />
 
       <SettingsDialog

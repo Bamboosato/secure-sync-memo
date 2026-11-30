@@ -167,3 +167,14 @@ export function computeReorderUpdate(
     updates,
   };
 }
+
+export function sortTrashedNotes<T extends OrderableNote>(notes: readonly T[]): T[] {
+  return [...notes].sort((a, b) => {
+    const aMs = a.updatedAt ? a.updatedAt.toMillis() : Number.MAX_SAFE_INTEGER;
+    const bMs = b.updatedAt ? b.updatedAt.toMillis() : Number.MAX_SAFE_INTEGER;
+    if (bMs !== aMs) {
+      return bMs - aMs;
+    }
+    return a.id.localeCompare(b.id);
+  });
+}

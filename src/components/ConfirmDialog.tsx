@@ -1,20 +1,34 @@
-import { useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useId, useRef } from 'react';
 import { attachDialogLightDismissFallback } from '../lib/formValidation';
 
-interface ConfirmDeleteDialogProps {
+export interface ConfirmDialogProps {
   open: boolean;
-  noteTitle: string;
+  title: string;
+  message: ReactNode;
+  confirmLabel: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'primary';
   onConfirm: () => void;
   onClose: () => void;
 }
 
-export function ConfirmDeleteDialog({
+export function ConfirmDialog({
   open,
-  noteTitle,
+  title,
+  message,
+  confirmLabel,
+  cancelLabel = 'キャンセル',
+  tone = 'danger',
   onConfirm,
   onClose,
-}: ConfirmDeleteDialogProps) {
+}: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const onConfirmRef = useRef(onConfirm);
+  const onCloseRef = useRef(onClose);
+
+  onConfirmRef.current = onConfirm;
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -40,38 +54,40 @@ export function ConfirmDeleteDialog({
     const handleClose = () => {
       const result = dialog.returnValue;
       dialog.returnValue = '';
-      if (result === 'delete') {
-        onConfirm();
+      if (result === 'confirm') {
+        onConfirmRef.current();
       }
-      onClose();
+      onCloseRef.current();
     };
 
     dialog.addEventListener('close', handleClose);
     return () => dialog.removeEventListener('close', handleClose);
-  }, [onClose, onConfirm]);
+  }, []);
 
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby="confirm-delete-title"
+      aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className="dialog-header">
-        <h1 id="confirm-delete-title" className="dialog-title">
-          メモを削除しますか？
+        <h1 id={titleId} className="dialog-title">
+          {title}
         </h1>
       </div>
       <div className="dialog-body">
-        <p style={{ margin: 0, lineHeight: 1.6 }}>
-          「<strong>{noteTitle || '無題のメモ'}</strong>」を削除します。削除は同期中の全端末に反映されます。
-        </p>
+        <p style={{ margin: 0, lineHeight: 1.6 }}>{message}</p>
       </div>
       <form method="dialog" className="dialog-footer">
         <button type="submit" value="cancel" className="btn btn-secondary" autoFocus>
-          キャンセル
+          {cancelLabel}
         </button>
-        <button type="submit" value="delete" className="btn btn-danger">
-          削除する
+        <button
+          type="submit"
+          value="confirm"
+          className={`btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}`}
+        >
+          {confirmLabel}
         </button>
       </form>
     </dialog>

@@ -3,6 +3,7 @@ import {
   Timestamp,
   type Unsubscribe,
   collection,
+  deleteDoc,
   doc,
   getDocs,
   getDocsFromServer,
@@ -80,10 +81,7 @@ export function subscribeToNotes(
     notesQuery,
     { includeMetadataChanges: true },
     (snapshot) => {
-      const activeNotes = snapshot.docs
-        .map(mapNoteDoc)
-        .filter((note) => !note.isDeleted);
-      onData(activeNotes);
+      onData(snapshot.docs.map(mapNoteDoc));
     },
     (error) => {
       onError(error);
@@ -99,10 +97,10 @@ export async function refreshNotesOnce(uid: string): Promise<NoteListItem[]> {
 
   try {
     const serverSnapshot = await getDocsFromServer(notesQuery);
-    return serverSnapshot.docs.map(mapNoteDoc).filter((note) => !note.isDeleted);
+    return serverSnapshot.docs.map(mapNoteDoc);
   } catch {
     const cachedSnapshot = await getDocs(notesQuery);
-    return cachedSnapshot.docs.map(mapNoteDoc).filter((note) => !note.isDeleted);
+    return cachedSnapshot.docs.map(mapNoteDoc);
   }
 }
 
@@ -209,4 +207,39 @@ export async function softDeleteNote(uid: string, noteId: string): Promise<void>
     isDeleted: true,
     updatedAt: serverTimestamp(),
   });
+}
+
+export async function restoreNote(uid: string, noteId: string): Promise<void> {
+  await updateDoc(doc(db, 'users', uid, 'notes', noteId), {
+    isDeleted: false,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function permanentlyDeleteNote(uid: string, noteId: string): Promise<void> {
+  await deleteDoc(doc(db, 'users', uid, 'notes', noteId));
+}
+
+export async function emptyTrash(
+  uid: string,
+  noteIds: readonly string[],
+): Promise<void> {
+  if (noteIds.length === 0) {
+    return;
+  }
+
+  if (noteIds.length === 1) {
+    await permanentlyDeleteNote(uid, noteIds[0]!);
+    return;
+  }
+
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < noteIds.length; i += CHUNK_SIZE) {
+    const chunk = noteIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const noteId of chunk) {
+      batch.delete(doc(db, 'users', uid, 'notes', noteId));
+    }
+    await batch.commit();
+  }
 }
