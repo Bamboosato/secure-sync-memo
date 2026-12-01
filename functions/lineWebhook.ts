@@ -6,7 +6,6 @@ import { lineBindingKey, lineMessageId } from './lineIdentity.ts';
 import type { LinePairingService } from './linePairing.ts';
 
 const LINE_USER_ID = /^U[0-9a-f]{32}$/;
-const LINK_COMMAND = '連携開始';
 const RECEIVED = 'メモを受信しました。アプリのロック解除後に自動保存されます。';
 
 interface LineEvent {
@@ -25,6 +24,7 @@ interface WebhookOptions {
   channelId: string;
   channelSecret: string;
   appLinkUrl: URL;
+  linkCommand: string;
   receivingEnabled: boolean;
   linkLimit: number;
   pairing: Pick<LinePairingService, 'reserveLinkAttempt' | 'rememberLinkToken' | 'complete'>;
@@ -55,6 +55,7 @@ function validSignature(body: Buffer, signature: unknown, secret: string): boole
 
 export function createLineWebhook(options: WebhookOptions) {
   const { channelId, channelSecret, receivingEnabled, pairing, inbox, api, log } = options;
+  const linkCommand = options.linkCommand.trim();
   const clock = options.clock ?? Date.now;
 
   async function reply(event: LineEvent, text: string): Promise<void> {
@@ -86,7 +87,7 @@ export function createLineWebhook(options: WebhookOptions) {
     if (event.type !== 'message' || message?.type !== 'text' || !isMessageId(message.id) ||
         typeof message.text !== 'string' || !message.text.trim() || !isLineEventTimestamp(event.timestamp)) return;
 
-    if (message.text.trim() === LINK_COMMAND) {
+    if (linkCommand && message.text.trim() === linkCommand) {
       if (!await pairing.reserveLinkAttempt(lineKey, options.linkLimit)) {
         await reply(event, '連携開始の上限に達しました。時間をおいて再度お試しください。');
         return;

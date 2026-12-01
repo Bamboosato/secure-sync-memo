@@ -47,7 +47,7 @@ id = SHA-256(UTF-8(JSON.stringify([channelId, message.id]))) の小文字hex。n
 
 ## 4. 鍵と紐付け（LINE公式アカウント連携API）
 - lineKey = SHA-256(JSON.stringify([channelId,lineUserId])) のhex。bindingIdは連携ごとの乱数ID。正逆インデックスを同一トランザクションで管理し、双方の一意性を保証する。公式アカウントと開始手順は管理者から個別に案内する。
-- 公式アカウントに「連携開始」と送信すると、署名検証済み1対1イベントのuserIdに対してLINEの link token 発行APIを呼び、固定のアプリHTTPS URLへ誘導する。トークンは短命・一回限りとして扱い、ログ・分析・永続キャッシュに残さない。URLは外部リダイレクトを許さない。既存PWAのService Workerで連携URLをキャッシュしない。
+- 公式アカウントに管理者から案内された連携フレーズを送信すると、署名検証済み1対1イベントのuserIdに対してLINEの link token 発行APIを呼び、固定のアプリHTTPS URLへ誘導する。連携フレーズはSecret Managerの `LINE_LINK_COMMAND` に登録し、前後の空白を除いたメッセージ全体で照合する。トークンは短命・一回限りとして扱い、ログ・分析・永続キャッシュに残さない。URLは外部リダイレクトを許さない。既存PWAのService Workerで連携URLをキャッシュしない。
 - 連携準備APIはFirebaseの認証情報でGoogleログインを確認する。アプリ側はロック解除と明示同意を求める。RSA-OAEP 2048bit/SHA-256鍵をブラウザで生成し、SPKI公開鍵と既存DEKで暗号化したPKCS8秘密鍵を認証済みAPIへ渡す。既存鍵は再利用し、未取り込みデータがある鍵を上書きしない。候補鍵はnonce単位のpairingにのみ保存し、有効configに書き込まない。
 - サーバーは暗号学的乱数256bitのnonceを生成し、ハッシュ、UID、keyId、期限（初期10分）、未使用状態を保存する。LINEの accountLink URLへ linkToken と nonce を渡す。link token発行時にそのハッシュ・lineKey・発行時刻を短命のサーバー専用レコードに保持し、準備時に照合する。生トークンは保存しない。pairingのlineKeyは必須とし、accountLinkのsource.userIdと照合する。nonceを認証情報やUIDそのものにしない。
 - 認証済み連携準備開始時にlinePairingControlの世代を取得し、候補鍵生成等の前に固定する。pairing保存のトランザクションで世代の一致を検証し記録する。解除は同じcontrolを読み世代を増加させる。古い処理はトランザクション再試行でも世代を取り直さない。accountLink確定時もcontrolとpairingの世代一致を検証する。解除後の新規明示開始のみ新世代を取得できる。
@@ -197,7 +197,7 @@ npm run build
 ### 検証環境の導入
 
 1. 承認済みの検証用FirebaseプロジェクトとLINE公式アカウントで実施する。Functionsは第2世代・Node.js 22・東京（`asia-northeast1`）。デプロイ前にFirestoreの配置、Blaze、予算通知を確認する。予算通知は強制停止ではない。[Firebaseのランタイム](https://firebase.google.com/docs/functions/manage-functions?gen=2nd)・[リージョン](https://firebase.google.com/docs/functions/locations)
-2. LINE Developers ConsoleでMessaging APIを準備する。チャネルシークレットとアクセストークンは検証用プロジェクトのSecret Managerに `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` として登録する。参照するFunctionsは `lineWebhook` のみ。秘密値はコンソールまたはCLIの対話入力で扱う。[Firebaseのシークレット設定](https://firebase.google.com/docs/functions/config-env#secret-manager)
+2. LINE Developers ConsoleでMessaging APIを準備する。チャネルシークレット、アクセストークン、管理者が案内に使う連携フレーズは、対象プロジェクトのSecret Managerに `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`、`LINE_LINK_COMMAND` として登録する。参照するFunctionsは `lineWebhook` のみ。秘密値はコンソールまたはCLIの対話入力で扱う。[Firebaseのシークレット設定](https://firebase.google.com/docs/functions/config-env#secret-manager)
 3. `functions/.env.<検証プロジェクトID>` に `LINE_CHANNEL_ID`（Messaging APIの数値ID）、`LINE_APP_ORIGIN`（検証用アプリのHTTPSオリジン）を設定する。`LINE_DAILY_LIMIT` は100件/JST日/UID、`LINE_LINK_LIMIT` は3回/10分/送信元が既定。設定ファイルはローカルで管理する。以前の `LINE_ALLOWED_UIDS` は削除できる。
 4. `LINE_INTEGRATION_ENABLED` と `LINE_RECEIVING_ENABLED` の既定値はともに `false`。検証用プロジェクトを明示し、ビルド後に `firebase deploy --project <検証プロジェクトID> --only "firestore:rules,firestore:indexes,functions:line-integration"` を実行する。PR-3の画面を含む検証環境で、両フラグを有効にする。必要な場合は期限切れ文書の掃除に限り `linePairing`、`lineLinkTokens`、`lineLinkThrottle` の `expiresAt` にTTLを設定する。
 5. LINE Developers Consoleへ `lineWebhook` の直接HTTPS URLを登録し、署名検証、Webhookの利用と再配信を確認する。公式アカウントの自動応答との競合を確認する。招待した検証用アカウントで、連携開始、認証・解除・同意、公式連携、送信、取り込み、編集後の送信取消、別UIDへの分離を順に確認する。[アカウント連携](https://developers.line.biz/en/docs/messaging-api/linking-accounts/)・[署名検証](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/)・[受信と再配信](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)
@@ -217,7 +217,7 @@ npm run build
 
 ### iOS PWA・PCの実機受入
 
-1. 検証用チャネルで本人だけを招待し、LINEで「連携開始」と送信する。返信リンクからGoogle認証、ロック解除、同意、LINEの公式確認を進め、設定が「連携済み」になることを確認する。
+1. 検証用チャネルで本人だけに案内し、LINEで案内された連携フレーズを送信する。返信リンクからGoogle認証、ロック解除、同意、LINEの公式確認を進め、設定が「連携済み」になることを確認する。
 2. iOS PWAとPCの両方でロックする。LINEから本文付きテキストとURLを送信し、一方を解除してLINEタグと本文を確認する。もう一方を解除して同じメモが重複せず表示されることを確認する。手動保存モードで普通のメモを編集中にも繰り返し、下書きが残ることを確認する。
 3. アプリをバックグラウンドに移し、LINEからテキストを送信して復帰する。通信を切断した状態でも試し、復旧後に反映されることを確認する。
 4. 取り込んだLINEメモを編集し、LINEから送信取消する。メモと下書きが消え、本文なし通知が出ることを確認する。別のメモをゴミ箱へ移した場合や、オフラインの保留書き込みがある場合も、再接続後にメモが復活しないことを確認する。

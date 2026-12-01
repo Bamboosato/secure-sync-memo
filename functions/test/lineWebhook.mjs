@@ -10,6 +10,7 @@ const secret = 'synthetic-signature-fixture';
 const userId = 'U' + 'a'.repeat(32);
 const lineKey = lineBindingKey(channelId, userId);
 const eventTime = 1_800_000_000_000;
+const linkCommand = 'synthetic-pairing-command';
 
 function message(id, text = 'Synthetic message') {
   return {
@@ -27,6 +28,7 @@ function setup(options = {}) {
   const logEntries = [];
   const handle = createLineWebhook({
     channelId, channelSecret: secret, appLinkUrl: appLinkUrl('https://memo.example.test'),
+    linkCommand: options.linkCommand ?? linkCommand,
     receivingEnabled: true, linkLimit: 3, clock: () => eventTime,
     pairing: {
       async reserveLinkAttempt(...args) { operations.push(['throttle', ...args]); return true; },
@@ -83,7 +85,7 @@ test('T03 ignores non-user, non-text, malformed, standby and blank events', asyn
 
 test('T04/T20 persists only via the token-store interface before replying with a fixed fragment URL', async () => {
   const { operations, send, logEntries } = setup();
-  const event = message('start', ' 連携開始 ');
+  const event = message('start', ` ${linkCommand} `);
   assert.equal(await send([event, event]), 200);
   assert.deepEqual(operations.slice(0, 3), [
     ['throttle', lineKey, 3], ['issue', userId], ['remember', 'synthetic-link-token', lineKey, eventTime],
@@ -98,9 +100,23 @@ test('T04/T20 persists only via the token-store interface before replying with a
   assert.throws(() => appLinkUrl('https://memo.example.test/path'));
 });
 
+test('T04 handles non-matching text and the configured command embedded in a memo as ordinary text', async () => {
+  const { operations, send } = setup();
+  const ordinaryTexts = ['別の合図', `${linkCommand}予定`, `備忘録\n${linkCommand}`];
+  assert.equal(await send(ordinaryTexts.map((text, i) => message(`ordinary-${i}`, text))), 200);
+  assert.deepEqual(operations.filter(([name]) => name === 'receive').map(([, , , , text]) => text), ordinaryTexts);
+  assert.deepEqual(operations.filter(([name]) => name !== 'receive' && name !== 'reply'), []);
+});
+
+test('T04 keeps receiving ordinary notes when the pairing command is blank', async () => {
+  const { operations, send } = setup({ linkCommand: '   ' });
+  assert.equal(await send([message('memo')]), 200);
+  assert.deepEqual(operations.map(([name]) => name), ['receive', 'reply']);
+});
+
 test('T18 rejects a throttled link command before calling LINE or storing a token', async () => {
   const { operations, send } = setup({ pairing: { async reserveLinkAttempt() { return false; } } });
-  assert.equal(await send([message('start', '連携開始')]), 200);
+  assert.equal(await send([message('start', linkCommand)]), 200);
   assert.deepEqual(operations.map(([name]) => name), ['reply']);
 });
 
