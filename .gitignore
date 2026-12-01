@@ -6,3 +6,5 @@ dist
 .firebase
 .firebaserc
 *.log
+/functions/lib/
+/functions/.secret.local

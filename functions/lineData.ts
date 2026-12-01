@@ -52,25 +52,28 @@ export interface LineUidBinding<Timestamp> extends Binding<Timestamp> {
   lineKey: string;
 }
 
-export interface LinePairingControl {
+export interface LinePairingControl<Timestamp> {
   pairingGeneration: number;
+  invalidatedAt?: Timestamp;
 }
 
-export interface LinePairing<Timestamp> extends LinePairingControl {
+export interface LinePairing<Timestamp> {
   uid: string;
   lineKey: string;
+  pairingGeneration: number;
+  lineBindingId: string | null;
   keyId: string;
   candidatePublicKeySpki: string;
   candidatePrivateKeyIv: string;
   candidatePrivateKeyCiphertext: string;
   expiresAt: Timestamp;
-  state: 'pending' | 'consumed';
 }
 
 export interface LineLinkToken<Timestamp> {
   lineKey: string;
   issuedAt: Timestamp;
   expiresAt: Timestamp;
+  preparation?: { uid: string; pairingGeneration: number; lineBindingId: string | null; submitted: boolean };
 }
 
 export interface LineLinkThrottle<Timestamp> {

@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:rules": "firebase emulators:exec --project demo-secure-sync-memo --only firestore \"node --test tests/firestore.rules.mjs\"",
+    "test:line-backend": "firebase emulators:exec --project demo-secure-sync-memo --only firestore \"npm --prefix functions run test:firestore\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
