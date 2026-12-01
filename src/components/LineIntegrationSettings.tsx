@@ -109,7 +109,7 @@ export function LineIntegrationSettings({
             <>
               <ul className="line-consent">
                 <li>LINE側の管理者・受信サーバーは送信内容を平文で扱えます。</li>
-                <li>保存されたメモのタイトルとタグは暗号化されません。</li>
+                <li>タイトルとタグは平文で保存されます。タイトルになる最初の空白でない行には機密情報を含めないでください。</li>
                 <li>LINEで送信を取り消すと、編集済み・ゴミ箱内を含めて対応するメモが完全に削除されます。</li>
               </ul>
               <label className="line-consent-check">

@@ -20,6 +20,7 @@ const dailyLimit = defineString('LINE_DAILY_LIMIT', { default: String(DEFAULT_DA
 const linkLimit = defineString('LINE_LINK_LIMIT', { default: String(DEFAULT_LINK_LIMIT) });
 const channelSecret = defineSecret('LINE_CHANNEL_SECRET');
 const accessToken = defineSecret('LINE_CHANNEL_ACCESS_TOKEN');
+const linkCommand = defineSecret('LINE_LINK_COMMAND');
 const runtime = { region: 'asia-northeast1', maxInstances: 3, timeoutSeconds: 60 } as const;
 
 function positiveLimit(input: string, fallback: number): number {
@@ -31,7 +32,7 @@ function positiveLimit(input: string, fallback: number): number {
 export const lineWebhook = onRequest({
   ...runtime,
   cors: false,
-  secrets: [channelSecret, accessToken],
+  secrets: [channelSecret, accessToken, linkCommand],
 }, async (request, response) => {
   response.set('Cache-Control', 'no-store');
   if (!enabled.value()) {
@@ -48,6 +49,7 @@ export const lineWebhook = onRequest({
       channelId: channel,
       channelSecret: secret,
       appLinkUrl: appLinkUrl(appOrigin.value()),
+      linkCommand: linkCommand.value(),
       receivingEnabled: receivingEnabled.value(),
       linkLimit: positiveLimit(linkLimit.value(), DEFAULT_LINK_LIMIT),
       pairing: new LinePairingService(db),

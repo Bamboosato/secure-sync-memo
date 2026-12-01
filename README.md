@@ -4,14 +4,14 @@
 
 - **アプリ URL**: https://memo.bamboosato.com/
 
-詳細な要件・アーキテクチャ設計は [docs/pwa_sync_app_spec.md](./docs/pwa_sync_app_spec.md) を参照してください。
+通常メモの仕様は [PWA 要件・設計書](./docs/pwa_sync_app_spec.md)、LINE連携は [追加要件定義書](./docs/line-integration-requirements-v0.4.md) と [詳細設計・導入手順](./docs/line-integration-detailed-design-v0.4.md) を参照してください。
 
 ---
 
 ## 主な機能
 
-- **クライアント側 E2EE（AES-256-GCM）**
-  - Web Crypto API を用いてブラウザ内で暗号化・復号を完結させ、Cloud Firestore には暗号文（`ciphertext`）とランダム IV のみを保存します。
+- **通常メモのクライアント側 E2EE（AES-256-GCM）**
+  - メモ本文をブラウザ内で暗号化・復号します。Cloud Firestoreには本文の暗号文とランダムIVを保存し、一覧・検索用のタイトルやタグは平文で保持します。
   - メモ本文の暗号化ごとに 12 バイトの新しいランダム IV を生成します。
 - **エンベロープ暗号化（DEK / KEK）とリカバリーキー**
   - 初回セットアップ時にデータ暗号化鍵（DEK）をランダム生成し、マスターパスフレーズから PBKDF2-HMAC-SHA-256（`600,000` 回反復）で導出した KEK でラップして保存します。
@@ -28,7 +28,11 @@
 - **オフライン対応・同期・競合解決**
   - Cloud Firestore の `persistentLocalCache`（マルチタブ対応）により、オフライン時でも閲覧・作成・編集が可能です。
   - 手動保存（「保存・同期」ボタン / `Ctrl + S`・`Cmd + S`）と自動デバウンス保存（2 秒）を切り替えられます。
-  - 競合時は **最後の書き込み優先（LWW）** でシンプルに上書き同期します。
+  - 通常メモの保存が競合した場合は、最後に確定した書き込みが有効になります。
+- **LINEからのメモ取り込み**
+  - 管理者が個別に渡す案内から連携を始め、Googleログイン、アプリのロック解除と同意、LINE側の確認を経て本人のアカウントに紐づけます。
+  - 受信テキストは暗号化してInboxに保持します。アプリがオンラインでロック解除済みになると、タグ `LINE` の通常メモとして自動で取り込みます。LINEで送信取消すると、対応するメモは編集済み・ゴミ箱内も含めて削除されます。
+  - LINEと受信Webhookは受信時にテキストを平文で扱います。取り込み後の本文は通常メモと同じ方式でブラウザ内で暗号化します。
 - **PWA / レスポンシブ UI**
   - `vite-plugin-pwa` による Service Worker・Web App Manifest を備え、ホーム画面追加やスタンドアロン起動に対応しています。
   - 手動更新方式（`registerType: 'prompt'`）と更新通知バナーを採用しており、新バージョン公開時もロック解除直後や編集中の意図しない自動リロードを防ぎます。
@@ -37,7 +41,7 @@
 - **端末内鍵キャッシュ・iOS 自動入力対応・セキュアログアウト**
   - 個人用端末向けに「この端末では次回からパスフレーズを省略する」オプションを備えており、平文パスフレーズや生 DEK は保存せず、`extractable: false` の `CryptoKey` のみを端末内の IndexedDB に保持します（共有端末ではオフで利用可能）。
   - パスフレーズフォームに `autoComplete="username"` を併用し、iOS Safari / iCloud キーチェーン（Face ID）等でのパスワード保存・自動入力に対応しています。
-  - 「今すぐロック」時はメモリおよび端末内キャッシュの鍵を破棄し、「ログアウト」時はさらに Firestore の IndexedDB キャッシュ消去と画面リロードを行います。
+  - 「今すぐロック」でメモリ上の鍵を破棄し、端末の鍵キャッシュを消去します。「ログアウト」ではさらにFirestoreのIndexedDBキャッシュの消去を試み、画面を再読み込みします。別タブが開いていると、Firestoreキャッシュの消去に失敗する場合があります。
 
 ---
 
@@ -47,6 +51,9 @@
 | :--- | :--- | :--- |
 | `/users/{uid}` | 鍵導出パラメータ・ラップ済み DEK・鍵検証データ | `kdfSalt` / `kdfIterations` は平文、`wrappedDek` / `keyCheck` は暗号化 |
 | `/users/{uid}/notes/{noteId}` | メモメタデータおよび暗号化本文 | `title` / `tags` / `isPinned` / `sortOrder` / `iv` / 日時は平文、`ciphertext` は AES-256-GCM 暗号化 |
+| `/users/{uid}/lineConfig/current` | LINE連携状態・鍵 | 公開鍵と、ブラウザでDEKによって暗号化した秘密鍵を保持 |
+| `/users/{uid}/lineInbox/{id}` | 取り込み前のLINE受信テキスト | 本文全体を受信時に暗号化。取り込みまで暗号文を保持 |
+| `/users/{uid}/lineReceipts/{id}` | LINEメモの取り込み・取消記録 | 状態と日時を保持 |
 
 [firestore.rules](./firestore.rules) ではデフォルト全拒否を前提とし、`request.auth != null && request.auth.uid == userId` の本人アクセス限定、必須フィールド・型・サイズ制限・`createdAt` の不変性に加え、既存ドキュメント互換の任意フィールドとして `isPinned`（`bool`）および `sortOrder`（有限範囲の `number`）を検証しています。
 
@@ -59,8 +66,8 @@
 - **フロントエンド**: React 19 + TypeScript + Vite + Lucide Icons + `@dnd-kit`（並び替え）
 - **PWA**: `vite-plugin-pwa`（Workbox `generateSW`）
 - **暗号化**: ブラウザ標準 Web Crypto API（PBKDF2-HMAC-SHA-256 / AES-256-GCM）
-- **BaaS**: Firebase JS SDK v11（Authentication / Cloud Firestore / Hosting）
-- **テスト**: Vitest
+- **基盤** Firebase Authentication / Cloud Firestore / Firebase Hosting、LINE受信と連携にはCloud Functions第2世代（Node.js 22）
+- **テスト** Vitest、Node.jsのテストランナー、Firestore Emulator
 
 ---
 
@@ -68,8 +75,11 @@
 
 ### 1. 依存パッケージのインストール
 
+LINE Functionsと関連テストにはNode.js 22を使います。
+
 ```bash
-npm install
+npm ci
+npm --prefix functions ci
 ```
 
 ### 2. Firebase 環境変数とプロジェクト設定
@@ -101,22 +111,31 @@ VITE_FIREBASE_APP_ID=...
 npm run dev
 ```
 
-ローカルテスト時は、Firebase Console の **Authentication > Settings > 承認済みドメイン** に `localhost` が含まれていることを確認してください。
+ローカル開発で実際のFirebaseプロジェクトに接続する場合は、Firebaseコンソールの **Authentication > Settings > 承認済みドメイン** に `localhost` が登録されていることを確認してください。Emulator接続は、Viteの開発モードで `demo-` から始まるプロジェクトIDと `VITE_FIREBASE_USE_EMULATORS=true` を使います。
+
+### 4. LINE連携を有効にする場合
+
+PWAは `VITE_LINE_INTEGRATION_ENABLED=true` を設定してビルドします。Functions側の `LINE_INTEGRATION_ENABLED` と `LINE_RECEIVING_ENABLED` は、新規受信を有効にする環境で `true` に設定します。LINEチャネルの情報と連携フレーズはサーバー側で管理し、フレーズの値はSecret Managerの `LINE_LINK_COMMAND` に登録します。初回導入にはFirestore Rules・インデックス、Functions、Hostingの反映とLINE側のWebhook登録が必要です。 [詳しい設定と導入手順](./docs/line-integration-detailed-design-v0.4.md#11-導入残課題)
 
 ---
 
 ## テスト・ビルド・デプロイ
 
 ```bash
-# 暗号化・並び替え・端末鍵キャッシュモジュールの単体テスト
+# フロントエンドの単体テストと型チェック
 npm test
-
-# TypeScript 型チェック
 npm run typecheck
+
+# LINE FunctionsのビルドとWebhook試験
+npm --prefix functions test
+
+# ローカルFirestore Emulatorを使う試験
+npm run test:rules
+npm run test:line-backend
+npm run test:line-client
 
 # 本番ビルド（dist/ 配下に PWA アセット・Service Worker を出力）
 npm run build
-
-# Firestore Security Rules と Hosting へのデプロイ
-firebase deploy --only firestore:rules,hosting
 ```
+
+Emulator試験にはFirebase CLIとJavaが必要です。通常メモのRulesとHostingを反映する場合は `firebase deploy --project "対象プロジェクトID" --only firestore:rules,hosting` を実行します。LINE Functionsを反映する場合は、上の導入手順で対象プロジェクトとSecret Managerの設定を確認してください。
