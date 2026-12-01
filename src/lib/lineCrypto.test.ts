@@ -6,7 +6,10 @@ import {
   type LineInboxEnvelope,
   type LineKeyMaterial,
 } from '../../functions/lineProtocol.ts';
-import { base64ToBytes, bytesToBase64 } from './crypto';
+import {
+  base64ToBytes, bytesToBase64, deriveKekFromPassphrase, exportRecoveryKey, generateDek, generateSalt,
+  importRecoveryKey, unwrapDek, wrapDek,
+} from './crypto';
 import { createLineKeyMaterial, decryptLineInbox, openLinePrivateKey } from './lineCrypto';
 
 const plaintext = '\ufeff受信テスト🙂\r\nhttps://example.test/';
@@ -66,5 +69,21 @@ describe('LINE Inbox cryptography', () => {
       await expect(decryptLineInbox(changed, context, privateKey)).rejects.toThrow();
     }
     await expect(decryptLineInbox({ ...envelope, version: 2 }, context, privateKey)).rejects.toThrow();
+  });
+
+  it('opens the same LINE Inbox after recovery and passphrase rewrap on another session', async () => {
+    const original = await generateDek();
+    const lineKey = await createLineKeyMaterial(original);
+    const target = { ...context, keyId: lineKey.keyId };
+    const inbox = encryptLineInbox(plaintext, lineKey.publicKeySpki, target);
+    const recovery = await exportRecoveryKey(original);
+    const recovered = await importRecoveryKey(recovery, true);
+    const nextKek = await deriveKekFromPassphrase('Synthetic new passphrase', generateSalt(16), 1000);
+    const wrapped = await wrapDek(recovered, nextKek);
+    const newSession = await unwrapDek(wrapped, nextKek, false);
+    const restoredPrivateKey = await openLinePrivateKey(lineKey, newSession);
+    expect(newSession.extractable).toBe(false);
+    expect(restoredPrivateKey.extractable).toBe(false);
+    await expect(decryptLineInbox(inbox, target, restoredPrivateKey)).resolves.toBe(plaintext);
   });
 });

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Lock, LogIn, ShieldCheck } from 'lucide-react';
 import { formatAuthError, signInWithGoogle } from '../lib/firebase';
 
-export function LoginScreen() {
+export function LoginScreen({ lineLinkPending = false }: { lineLinkPending?: boolean }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -42,6 +42,8 @@ export function LoginScreen() {
             Cloud Firestore に保存されます。サーバーには平文本文を送信しません。
           </div>
         </div>
+
+        {lineLinkPending && <p className="hint">LINE連携を続けるにはログインしてください。</p>}
 
         {error && (
           <div className="alert alert-error" role="alert">

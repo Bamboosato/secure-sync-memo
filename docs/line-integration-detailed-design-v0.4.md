@@ -98,7 +98,7 @@ exists/getとgetAfterによる事前・事後検証を用いる。不存在判�
 | 連携済み | 連携状態、未取込件数、最終取込結果、解除 |
 | 解除済み | 新規受信停止、残Inbox件数、再連携、未取込分破棄（確認） |
 | 障害 | 一般化したエラーと対処案。本文・鍵を表示しない |
-ロック中は解除操作のみ可能とし、鍵を要求しない。取消通知は本人read可能なreceipt.cancelledAtを参照して本文なしで表示する。連携前に送信取消で編集済み・ゴミ箱内のメモも完全削除されることを明示し、同意を得る。取り込みボタンは設けない。成功トーストは件数をまとめる。失敗は連続トーストを抑制。LINE返信は「メモを受信しました。アプリのロック解除後に自動保存されます。」
+ロック中は解除操作のみ可能とし、鍵を要求しない。本人が読める取消receiptを購読し、対象メモを表示から除く。初回同期済みの利用中に届いた取消と、初回同期で編集中の対象を検知した場合に本文なしで通知する。連携前に送信取消で編集済み・ゴミ箱内のメモも完全削除されることを明示し、同意を得る。取り込みボタンは設けない。成功トーストは件数をまとめる。失敗は連続トーストを抑制。LINE返信は「メモを受信しました。アプリのロック解除後に自動保存されます。」
 
 LINE由来のメモは外部画像等を自動取得しない。既存MarkdownPreviewの挙動を確認し、必要時のみ予約noteIdを用いた表示制限を追加する。URLの明示クリックは許容する。既存メモの表示仕様は変更しない。
 
@@ -142,6 +142,39 @@ T18ではJST日付境界、連携開始頻度制限も確認する。T14では�
 
 実装後に npm test/typecheck/build、Functionsテスト、Rules Emulator、実LINEとiOS/PC実機を実施。設計時点では未実施。
 
+### PR-3時点の確認結果
+
+PR-1・PR-2の試験結果を再利用し、PR-3の差分をクライアント試験とローカルEmulatorで確認した。画面操作はWindowsのChromeでモバイル幅とPC幅を使用し、Auth、Firestore、Functionsをローカルで動かして合成データを使用した。実LINEのチャネルとiOS PWA・PCでの受入は次節の手順で行う。
+
+| ID | 確認結果 |
+|---|---|
+| T01 | 自動試験で合格。改行、空行、URL、絵文字、500コード単位を確認 |
+| T02 | 自動試験で合格。NodeとWeb Cryptoの相互運用、誤鍵・改変・未知バージョンの拒否を確認 |
+| T03 | PR-2モック・Emulatorで合格。署名不正、対象外、未連携の拒否を確認 |
+| T04 | PR-2 Emulatorで合格。期限、再使用、別UID、失敗イベントを確認 |
+| T05 | ローカル確認でロック中のInbox保持と解除後の自動取り込みを確認。実LINEでの未起動時受信は未実施 |
+| T06 | 開いているブラウザの通信復旧と自動取り込みを確認。iOS PWAのバックグラウンド復帰は未実施 |
+| T07 | Emulatorの2クライアントで同じInboxを競合させ、通常メモとreceipt各1件を確認 |
+| T08 | キュー試験で通信失敗・応答消失後のバックオフと通知の抑止を確認。Emulatorで原子的な保存を確認 |
+| T09 | PR-1/2 Emulatorで取消競合・保留書込・再配送を確認。PR-3のブラウザで編集中およびオフライン保存待ちの取消、本文なし通知、再接続後の復活なしを確認 |
+| T10 | Rules Emulatorで他UID・未認証・直接書き込みを拒否 |
+| T11 | 自動試験でリカバリーとパスフレーズ再ラップから復元したDEKでLINE Inboxを復号。別実機の受入は未実施 |
+| T12 | キューの停止後は結果通知を破棄。ロック中の取り込み停止をブラウザで確認。実機でのアカウント切替は未実施 |
+| T13 | ブラウザで手動保存中の下書き保持とLINE自動保存を確認。既存の並べ替えと同順位は自動試験を再利用 |
+| T14 | PR-2の解除・再連携・返信失敗の結果を再利用。PR-3で解除後の残Inbox取り込みと破棄を確認 |
+| T15 | 既存自動試験、型チェック、PWAビルドを確認。Chromeで通常の手動保存と検索を確認。iOS PWAの実機回帰は未実施 |
+| T16 | PR-2 Emulatorの2 UID・2鍵の分離試験を再利用 |
+| T17 | PR-2 Emulatorの一対一連携、遅延コールバック、旧イベントの拒否を再利用 |
+| T18 | PR-2 Emulatorの日次上限、JST境界、トークン発行間隔、再配信の試験を再利用 |
+| T19 | PR-2 Emulatorの元UIDへの取消・先着取消を再利用。PR-3で本文なし通知を確認 |
+| T20 | PR-2のシークレット割り当て・ログ試験を再利用。ブラウザで短命トークンのURL除去とWeb Storage非残留を確認。稼働環境のアクセスログは未確認 |
+| T21 | PR-2 Emulatorの遅延イベント、日時境界と解除競合を再利用 |
+| T22 | PR-2 Emulatorの候補鍵競合・世代失効・期限の試験を再利用 |
+| T23 | Rules Emulatorで3操作の原子性、部分コミットの拒否、既存文書の流用防止を確認 |
+| T24 | ブラウザでリンク入口、ロック解除後の同意、フラグメント除去を確認。実LINE内・外部ブラウザのGoogle認証は未実施 |
+| T25 | ロック中に本人認証で解除し、ロック解除後の残Inbox処理を確認。空確認後の監視停止はキュー試験で確認 |
+| T26 | ブラウザの外部通信監視とプレビューの自動試験で、画像・HTMLによる自動取得なし、明示リンク表示を確認 |
+
 ## 11. 導入・残課題
 
 ### ローカル確認
@@ -154,6 +187,7 @@ npm --prefix functions ci
 npm --prefix functions test
 npm --prefix functions run typecheck
 npm run test:line-backend
+npm run test:line-client
 npm run test:rules
 npm test
 npm run typecheck
@@ -169,6 +203,8 @@ npm run build
 5. LINE Developers Consoleへ `lineWebhook` の直接HTTPS URLを登録し、署名検証、Webhookの利用と再配信を確認する。公式アカウントの自動応答との競合を確認する。招待した検証用アカウントで、連携開始、認証・解除・同意、公式連携、送信、取り込み、編集後の送信取消、別UIDへの分離を順に確認する。[アカウント連携](https://developers.line.biz/en/docs/messaging-api/linking-accounts/)・[署名検証](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/)・[受信と再配信](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)
 6. 新規受信を止める場合は `LINE_RECEIVING_ENABLED=false` にする。連携開始・確定と新規受信を停止し、既存メモ、残Inbox、取消、解除は維持する。
 
+検証用アプリのビルドに `VITE_LINE_INTEGRATION_ENABLED=true` を設定する。公式アカウントへの案内リンクを表示する場合は `VITE_LINE_OFFICIAL_ACCOUNT_URL` に `https://line.me` または `https://lin.ee` のアカウントURLを設定する。Firebase用の秘密値や許可UIDはブラウザのビルド変数に置かない。ローカルでAuth・Firestore・Functions Emulatorに接続する場合は、Viteの開発モードで `demo-` から始まるプロジェクトIDと `VITE_FIREBASE_USE_EMULATORS=true` を使う。
+
 2026-12-01に公式仕様を照合。link tokenは10分・一回限り。返信トークンは一回限りで、通常は受信から1分以内に使用する。再配信の順序と到達は保証されず、返信の失敗は保存に影響させない。LINEのAPIレート制限で429が返る場合があり、返信と連携開始にはそれぞれ失敗時の扱いを設ける。利用目的、平文にアクセスできる範囲、編集後・ゴミ箱内も含む送信取消時の完全削除、解除方法を事前に明示し、各利用者の同意を得る。[Messaging APIリファレンス](https://developers.line.biz/en/reference/messaging-api/)・[LINE Developers Agreement](https://terms2.line.me/LINE_Developers_Agreement?lang=en)
 
 ### PR-3で呼び出すAPIとT24
@@ -178,6 +214,14 @@ npm run build
 - `lineUnlink({})` は本人認証で解除する。`lineDiscardInbox({ confirmed: true, ids })` は事前確認した本人の未取込分を1回につき最大100件処理し、`{ discarded }` を返す。他UIDのIDには作用しない。
 - `/line-link#lineLinkToken=…` のフラグメントに短命tokenを渡す。Hostingのルートは `no-store` と `no-referrer`。PR-3ではフラグメントを取り込んだ直後に履歴から除き、メモリだけで扱う。トークン・nonce・本文をログ・分析・永続キャッシュへ渡さない。公式accountLinkへの遷移だけがLINE側URLのクエリを使う。
 - T24の実機PoCは未実施。実LINEの検証用チャネルと検証用アプリが揃ったら、iOS/AndroidのLINE内でURLを開き、フラグメントを保持してGoogle認証から公式連携まで進めるか確認する。埋め込みブラウザで `disallowed_useragent` 等が出た場合は、短命URLをOSの外部ブラウザで開く導線を検証する。期限切れ時はLINEから開始し直す。[Google OAuthの埋め込みブラウザの制約](https://developers.google.com/identity/protocols/oauth2/policies)
+
+### iOS PWA・PCの実機受入
+
+1. 検証用チャネルで本人だけを招待し、LINEで「連携開始」と送信する。返信リンクからGoogle認証、ロック解除、同意、LINEの公式確認を進め、設定が「連携済み」になることを確認する。
+2. iOS PWAとPCの両方でロックする。LINEから本文付きテキストとURLを送信し、一方を解除してLINEタグと本文を確認する。もう一方を解除して同じメモが重複せず表示されることを確認する。手動保存モードで普通のメモを編集中にも繰り返し、下書きが残ることを確認する。
+3. アプリをバックグラウンドに移し、LINEからテキストを送信して復帰する。通信を切断した状態でも試し、復旧後に反映されることを確認する。
+4. 取り込んだLINEメモを編集し、LINEから送信取消する。メモと下書きが消え、本文なし通知が出ることを確認する。別のメモをゴミ箱へ移した場合や、オフラインの保留書き込みがある場合も、再接続後にメモが復活しないことを確認する。
+5. ロック中にLINEから送り、ロック画面で連携を解除する。追加の送信は受け取らず、ロック解除後に残Inboxだけが取り込まれることを確認する。最後に招待した別UIDと別LINEアカウントで、受信と取消が混ざらないことを確認する。
 
 ## 改訂履歴
 - v0.4 追補（2026-12-01）: 送信取消時の完全削除方針を確定。短命link tokenレコードとメッセージIDの共通エンコードを明記。

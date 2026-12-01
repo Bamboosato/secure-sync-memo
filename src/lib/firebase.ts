@@ -1,7 +1,8 @@
 import { FirebaseError, initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth, signInWithPopup, signOut } from 'firebase/auth';
+import { GoogleAuthProvider, connectAuthEmulator, getAuth, signInWithPopup, signOut } from 'firebase/auth';
 import {
   clearIndexedDbPersistence,
+  connectFirestoreEmulator,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -43,6 +44,14 @@ export const db = initializeFirestore(app, {
     tabManager: persistentMultipleTabManager(),
   }),
 });
+
+export const useLocalEmulators = import.meta.env.DEV &&
+  import.meta.env.VITE_FIREBASE_USE_EMULATORS === 'true' &&
+  firebaseConfig.projectId?.startsWith('demo-') === true;
+if (useLocalEmulators) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', 8080);
+}
 
 export function formatAuthError(error: unknown): string {
   if (error instanceof FirebaseError) {

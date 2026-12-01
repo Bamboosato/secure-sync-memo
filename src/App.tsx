@@ -4,6 +4,7 @@ import type { Timestamp } from 'firebase/firestore';
 import { Lock, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { LineIntegrationSettings } from './components/LineIntegrationSettings';
 import { LoginScreen } from './components/LoginScreen';
 import { type EditorViewMode, NoteEditor } from './components/NoteEditor';
 import { NoteList, type NoteListMode } from './components/NoteList';
@@ -18,6 +19,7 @@ import {
 } from './components/ToastContainer';
 import { UnlockScreen } from './components/UnlockScreen';
 import { UpdateBanner } from './components/UpdateBanner';
+import { useLineInboxImport } from './hooks/useLineInboxImport';
 import { copyTextToClipboard, initCopyCommandHandler } from './lib/clipboard';
 import { verifyKeyCheck } from './lib/crypto';
 import { clearCachedDek, loadCachedDek, saveCachedDek } from './lib/dekCache';
@@ -28,6 +30,7 @@ import {
   captureLaunchIntentFromWindow,
   clearStoredLaunchIntent,
 } from './lib/launchParams';
+import { lineEnabled, type LineLaunch } from './lib/lineLink';
 import { toggleMarkdownChecklistLine } from './lib/markdown';
 import { matchAppShortcut } from './lib/shortcuts';
 import {
@@ -61,6 +64,7 @@ interface ConfirmRequest {
   confirmLabel: string;
   tone: 'danger' | 'primary';
   onConfirm: () => void;
+  targetNoteId?: string;
 }
 
 function loadInitialSyncMode(): SyncMode {
@@ -80,7 +84,7 @@ function loadInitialSidebarCollapsed(): boolean {
   }
 }
 
-export function App() {
+export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaunch | null }) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [keyLoading, setKeyLoading] = useState(false);
@@ -122,6 +126,7 @@ export function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [lineLaunch, setLineLaunch] = useState(initialLineLaunch);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
@@ -132,6 +137,12 @@ export function App() {
 
   const decryptSeqRef = useRef(0);
   const authSeqRef = useRef(0);
+  const previousUidRef = useRef<string | null>(null);
+  const editorSessionRef = useRef(0);
+  const savingNoteRef = useRef<{ id: string | null } | null>(null);
+  const cancelledNotesRef = useRef(new Set<string>());
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
   const toastSeqRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastDecryptedRef = useRef<{ id: string; iv: string; ciphertext: string } | null>(null);
@@ -185,6 +196,57 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const getImportNotes = useCallback(() => notesRef.current, []);
+  const onLineImported = useCallback((count: number) => {
+    pushToast(`LINEから ${count} 件のメモを取り込みました。`, 'success');
+  }, [pushToast]);
+  const onLineCancelled = useCallback((ids: string[], notify: boolean) => {
+    const newlyCancelled = ids.filter((id) => !cancelledNotesRef.current.has(id));
+    if (!newlyCancelled.length) return;
+    for (const id of newlyCancelled) cancelledNotesRef.current.add(id);
+    const cancelled = (id: string | null | undefined) => id != null && cancelledNotesRef.current.has(id);
+    setNotes((existing) => existing.filter(({ id }) => !cancelled(id)));
+    if (cancelled(checklistPendingRef.current?.noteId)) cancelChecklistSave();
+    if (cancelled(savingNoteRef.current?.id)) {
+      savingNoteRef.current = null;
+      setIsSaving(false);
+      setIsChecklistSavePending(Boolean(checklistPendingRef.current));
+    }
+    const selectedWasCancelled = cancelled(selectedNoteIdRef.current);
+    if (selectedWasCancelled) {
+      decryptSeqRef.current += 1;
+      lastDecryptedRef.current = null;
+      selectedNoteIdRef.current = null;
+      setSelectedNoteId(null);
+      setIsNewDraft(false);
+      setEditorViewMode('preview');
+      setDraftTitle('');
+      setDraftTags([]);
+      setDraftBody('');
+      setDraftIsPinned(false);
+      setIsDirty(false);
+      setIsDecrypting(false);
+      setDecryptError(null);
+      setMobileView('list');
+    }
+    setConfirmRequest((request) => selectedWasCancelled || cancelled(request?.targetNoteId) ? null : request);
+    if (notify || selectedWasCancelled) pushToast('LINEの送信取消を反映しました。', 'info');
+  }, [cancelChecklistSave, pushToast]);
+  const lineIntegration = useLineInboxImport({
+    uid: lineEnabled ? user?.uid ?? null : null, dek, getNotes: getImportNotes,
+    onImported: onLineImported, onCancelled: onLineCancelled,
+  });
+  const { stop: stopLineImport } = lineIntegration;
+  const clearLineLaunch = useCallback(() => setLineLaunch(null), []);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    clearLineLaunch();
+  }, [clearLineLaunch]);
+
+  useEffect(() => {
+    if (lineLaunch && dek) setSettingsOpen(true);
+  }, [lineLaunch, dek]);
+
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
@@ -233,6 +295,14 @@ export function App() {
   }, [isUpdatingApp, isDirty, applyUpdateNow]);
 
   const clearSessionState = useCallback(() => {
+    stopLineImport();
+    editorSessionRef.current += 1;
+    decryptSeqRef.current += 1;
+    savingNoteRef.current = null;
+    cancelledNotesRef.current.clear();
+    setIsSaving(false);
+    setIsDecrypting(false);
+    setIsRefreshing(false);
     cancelChecklistSave();
     lastDecryptedRef.current = null;
     setDek(null);
@@ -254,7 +324,7 @@ export function App() {
     setSettingsOpen(false);
     setConfirmRequest(null);
     setToasts([]);
-  }, [cancelChecklistSave]);
+  }, [cancelChecklistSave, stopLineImport]);
 
   useEffect(() => {
     return initFormValidationSync(document.body);
@@ -278,6 +348,8 @@ export function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       const currentAuthSeq = ++authSeqRef.current;
+      if (previousUidRef.current && previousUidRef.current !== nextUser?.uid) setLineLaunch(null);
+      previousUidRef.current = nextUser?.uid ?? null;
       clearSessionState();
       setUser(nextUser);
       setAuthReady(true);
@@ -329,17 +401,21 @@ export function App() {
     }
 
     setNotesError(null);
+    const editSession = editorSessionRef.current;
+    let active = true;
     const unsubscribe = subscribeToNotes(
       user.uid,
       (incomingNotes) => {
-        setNotes(incomingNotes);
+        if (active && editorSessionRef.current === editSession && auth.currentUser?.uid === user.uid) {
+          setNotes(incomingNotes.filter(({ id }) => !cancelledNotesRef.current.has(id)));
+        }
       },
       () => {
-        setNotesError('メモの同期リスナーでエラーが発生しました。');
+        if (active && editorSessionRef.current === editSession) setNotesError('メモの同期リスナーでエラーが発生しました。');
       },
     );
 
-    return () => unsubscribe();
+    return () => { active = false; unsubscribe(); };
   }, [user, dek]);
 
   const selectedNote = useMemo(
@@ -429,11 +505,18 @@ export function App() {
     }
     checklistPendingRef.current = null;
 
-    if (!user || !dek) {
+    if (!user || !dek || cancelledNotesRef.current.has(pending.noteId)) {
       setIsChecklistSavePending(false);
       return;
     }
 
+    const editSession = editorSessionRef.current;
+    const authSession = authSeqRef.current;
+    const operation = { id: pending.noteId };
+    const canCommit = () => authSeqRef.current === authSession && auth.currentUser?.uid === user.uid &&
+      !cancelledNotesRef.current.has(pending.noteId);
+    const isCurrent = () => editorSessionRef.current === editSession && canCommit();
+    savingNoteRef.current = operation;
     setIsSaving(true);
     setNotesError(null);
     try {
@@ -448,24 +531,26 @@ export function App() {
           sortOrder: pending.sortOrder,
           existingCreatedAt: pending.existingCreatedAt,
         },
-        dek,
+        dek, canCommit,
       );
     } catch {
+      if (!isCurrent()) return;
       if (selectedNoteIdRef.current === pending.noteId && !isNewDraftRef.current) {
         setIsDirty(true);
       }
       setNotesError('チェックリストの保存・暗号化に失敗しました。');
     } finally {
-      setIsSaving(false);
-      if (!checklistPendingRef.current) {
-        setIsChecklistSavePending(false);
+      if (isCurrent() && savingNoteRef.current === operation) {
+        savingNoteRef.current = null;
+        setIsSaving(false);
+        if (!checklistPendingRef.current) setIsChecklistSavePending(false);
       }
     }
   }, [user, dek]);
 
   const handleToggleChecklistLine = useCallback(
     (lineIndex: number) => {
-      if (isDecrypting || decryptError) return;
+      if (isDecrypting || decryptError || (selectedNoteId && cancelledNotesRef.current.has(selectedNoteId))) return;
       const nextBody = toggleMarkdownChecklistLine(draftBody, lineIndex);
       if (nextBody === draftBody) return;
 
@@ -554,6 +639,7 @@ export function App() {
       if (!user || !dek || (!selectedNoteId && !isNewDraft) || isSaving || isDecrypting) {
         return;
       }
+      if (selectedNoteId && cancelledNotesRef.current.has(selectedNoteId)) return;
 
       cancelChecklistSave();
       const source = options?.source ?? 'manual';
@@ -563,6 +649,13 @@ export function App() {
           ? getEffectiveSortOrder(selectedNote)
           : computeTopSortOrder(targetIsPinned ? allPinnedNotes : allUnpinnedNotes);
 
+      const editSession = editorSessionRef.current;
+      const authSession = authSeqRef.current;
+      const operation = { id: selectedNoteId };
+      const canCommit = () => authSeqRef.current === authSession && auth.currentUser?.uid === user.uid &&
+        (!selectedNoteId || !cancelledNotesRef.current.has(selectedNoteId));
+      const isCurrent = () => editorSessionRef.current === editSession && canCommit();
+      savingNoteRef.current = operation;
       setIsSaving(true);
       setNotesError(null);
       try {
@@ -577,8 +670,9 @@ export function App() {
             sortOrder: targetSortOrder,
             existingCreatedAt: selectedNote?.createdAt ?? null,
           },
-          dek,
+          dek, canCommit,
         );
+        if (!isCurrent()) return;
         setSelectedNoteId(savedId);
         setIsNewDraft(false);
         setIsDirty(false);
@@ -586,9 +680,12 @@ export function App() {
           pushToast('メモを保存しました', 'success');
         }
       } catch {
-        setNotesError('メモの保存・暗号化に失敗しました。');
+        if (isCurrent()) setNotesError('メモの保存・暗号化に失敗しました。');
       } finally {
-        setIsSaving(false);
+        if (isCurrent() && savingNoteRef.current === operation) {
+          savingNoteRef.current = null;
+          setIsSaving(false);
+        }
       }
     },
     [
@@ -648,6 +745,7 @@ export function App() {
 
   const selectNoteDirectly = useCallback(
     (noteId: string) => {
+      if (cancelledNotesRef.current.has(noteId)) return;
       void flushChecklistSave();
       lastDecryptedRef.current = null;
       setIsNewDraft(false);
@@ -670,7 +768,7 @@ export function App() {
 
   const handleKeyboardSelectNote = useCallback(
     (noteId: string) => {
-      if (isDirty) return;
+      if (isDirty || cancelledNotesRef.current.has(noteId)) return;
       if (noteId === selectedNoteId && !isNewDraft) return;
 
       void flushChecklistSave();
@@ -798,6 +896,7 @@ export function App() {
     (noteId: string, noteTitle: string) => {
       setConfirmRequest({
         title: 'ゴミ箱へ移動しますか？',
+        targetNoteId: noteId,
         message: (
           <>
             「<strong>{noteTitle || '無題のメモ'}</strong>」をゴミ箱へ移動します。あとからゴミ箱から復元できます。
@@ -844,6 +943,7 @@ export function App() {
     (noteId: string, noteTitle: string) => {
       setConfirmRequest({
         title: '完全に削除しますか？',
+        targetNoteId: noteId,
         message: (
           <>
             「<strong>{noteTitle || '無題のメモ'}</strong>」を完全に削除します。この操作は取り消せません。
@@ -894,21 +994,31 @@ export function App() {
 
   const handleManualRefresh = async () => {
     if (!user || isRefreshing) return;
+    const editSession = editorSessionRef.current;
     setIsRefreshing(true);
     setNotesError(null);
     try {
       const latest = await refreshNotesOnce(user.uid);
-      setNotes(latest);
+      if (editorSessionRef.current !== editSession) return;
+      setNotes(latest.filter(({ id }) => !cancelledNotesRef.current.has(id)));
       pushToast('最新のメモを取得しました', 'success');
     } catch {
-      setNotesError('最新の同期取得に失敗しました。');
+      if (editorSessionRef.current === editSession) setNotesError('最新の同期取得に失敗しました。');
     } finally {
-      setIsRefreshing(false);
+      if (editorSessionRef.current === editSession) setIsRefreshing(false);
     }
   };
 
   const handleLockNow = () => {
+    stopLineImport();
     void flushChecklistSave();
+    editorSessionRef.current += 1;
+    decryptSeqRef.current += 1;
+    savingNoteRef.current = null;
+    setIsSaving(false);
+    setIsDecrypting(false);
+    setIsRefreshing(false);
+    setIsChecklistSavePending(false);
     void clearCachedDek(user?.uid);
     lastDecryptedRef.current = null;
     setDek(null);
@@ -924,6 +1034,7 @@ export function App() {
     setDraftIsPinned(false);
     setIsDirty(false);
     setMobileView('list');
+    setSettingsOpen(false);
     setConfirmRequest(null);
     setToasts([]);
   };
@@ -944,7 +1055,9 @@ export function App() {
   );
 
   const handleSignOut = () => {
+    authSeqRef.current += 1;
     clearStoredLaunchIntent();
+    clearLineLaunch();
     setPendingLaunchIntent(null);
     void secureSignOut(clearSessionState);
   };
@@ -1190,7 +1303,7 @@ export function App() {
   }
 
   if (!user) {
-    return renderWithUpdateBanner(<LoginScreen />);
+    return renderWithUpdateBanner(<LoginScreen lineLinkPending={Boolean(lineLaunch)} />);
   }
 
   if (keyError) {
@@ -1245,10 +1358,17 @@ export function App() {
           }
         }}
         onSignOut={handleSignOut}
+        lineLinkPending={Boolean(lineLaunch)}
+        lineSettings={lineEnabled && (
+          lineIntegration.status === 'linked' || lineIntegration.status === 'unlinked' || lineIntegration.status === 'error'
+        ) && (
+          <LineIntegrationSettings key={user.uid} uid={user.uid} isOnline={isOnline} integration={lineIntegration} />
+        )}
       />,
     );
   }
 
+  const currentEditorSession = editorSessionRef.current;
   return renderWithUpdateBanner(
     <div className="app-shell">
       <header className="app-header">
@@ -1430,7 +1550,12 @@ export function App() {
         onKeyDocUpdated={(updated) => setKeyDoc(updated)}
         onLockNow={handleLockNow}
         onSignOut={handleSignOut}
-        onClose={() => setSettingsOpen(false)}
+        onClose={closeSettings}
+        lineSettings={lineEnabled && (
+          <LineIntegrationSettings key={user.uid} uid={user.uid} dek={dek} isOnline={isOnline}
+            integration={lineIntegration} launch={lineLaunch} onClearLaunch={clearLineLaunch}
+            isSessionCurrent={() => editorSessionRef.current === currentEditorSession && auth.currentUser?.uid === user.uid} />
+        )}
       />
     </div>,
   );

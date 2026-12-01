@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { KeyRound, Lock, LogOut, X } from 'lucide-react';
 import { MIN_PASSPHRASE_LENGTH } from '../lib/crypto';
 import { attachDialogLightDismissFallback } from '../lib/formValidation';
@@ -19,6 +19,7 @@ interface SettingsDialogProps {
   onLockNow: () => void;
   onSignOut: () => void;
   onClose: () => void;
+  lineSettings?: ReactNode;
 }
 
 export function SettingsDialog({
@@ -34,6 +35,7 @@ export function SettingsDialog({
   onLockNow,
   onSignOut,
   onClose,
+  lineSettings,
 }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -160,6 +162,8 @@ export function SettingsDialog({
             ログイン中のアカウント: <strong>{userEmail}</strong>
           </div>
         )}
+
+        {open && lineSettings}
 
         <div className="field">
           <label htmlFor="sync-mode-select">同期モード</label>
