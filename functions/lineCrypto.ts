@@ -11,11 +11,7 @@ import {
   type LineInboxEnvelope,
 } from './lineProtocol.ts';
 
-export function encryptLineInbox(
-  text: string,
-  publicKeySpki: string,
-  context: LineInboxContext,
-): LineInboxEnvelope {
+export function readLinePublicKey(publicKeySpki: string) {
   const publicKey = createPublicKey({
     key: Buffer.from(publicKeySpki, 'base64'),
     format: 'der',
@@ -25,7 +21,15 @@ export function encryptLineInbox(
       publicKey.asymmetricKeyDetails?.modulusLength !== LINE_RSA_BITS) {
     throw new Error('Invalid LINE inbox public key.');
   }
+  return publicKey;
+}
 
+export function encryptLineInbox(
+  text: string,
+  publicKeySpki: string,
+  context: LineInboxContext,
+): LineInboxEnvelope {
+  const publicKey = readLinePublicKey(publicKeySpki);
   const key = randomBytes(LINE_AES_BITS / 8);
   const iv = randomBytes(LINE_IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: LINE_TAG_BITS / 8 });
