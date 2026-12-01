@@ -23,7 +23,7 @@ export function isLinkToken(value: unknown): value is string {
 }
 
 function startAgain(): HttpsError {
-  return new HttpsError('failed-precondition', 'LINEで連携開始からやり直してください。');
+  return new HttpsError('failed-precondition', '連携を続けられませんでした。新しい連携リンクを開いてください。');
 }
 
 function isCanonicalBase64(value: unknown, min: number, max = min): value is string {
@@ -52,7 +52,6 @@ function readCandidate(value: unknown, keyId: string): LineKeyMaterial {
 export class LinePairingService {
   constructor(
     private readonly db: Firestore,
-    private readonly isAllowed: (uid: string) => boolean,
     private readonly clock = Date.now,
   ) {}
 
@@ -84,7 +83,6 @@ export class LinePairingService {
   }
 
   async begin(uid: string, linkToken: unknown): Promise<{ existingKeyId: string | null }> {
-    this.requireInvitation(uid);
     if (!isLinkToken(linkToken)) throw new HttpsError('invalid-argument', '連携情報が無効です。');
     const tokenRef = this.db.doc(linePaths.linkToken(hash(linkToken)));
     const controlRef = this.db.doc(linePaths.pairingControl(uid));
@@ -127,7 +125,6 @@ export class LinePairingService {
   }
 
   async prepare(uid: string, input: unknown): Promise<{ accountLinkUrl: string }> {
-    this.requireInvitation(uid);
     const { linkToken, keyId, consentVersion, candidateKey } = (input ?? {}) as Record<string, unknown>;
     if (!isLinkToken(linkToken) || consentVersion !== CONSENT_VERSION ||
         typeof keyId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(keyId)) {
@@ -182,7 +179,7 @@ export class LinePairingService {
     return this.db.runTransaction(async (tx) => {
       const pending = data<LinePairing<Timestamp>>(await tx.get(pendingRef));
       if (!pending || pending.lineKey !== lineKey) return false;
-      if (result === 'failed' || pending.expiresAt.toMillis() <= this.clock() || !this.isAllowed(pending.uid)) {
+      if (result === 'failed' || pending.expiresAt.toMillis() <= this.clock()) {
         tx.delete(pendingRef);
         return false;
       }
@@ -234,7 +231,7 @@ export class LinePairingService {
       const [reverseSnap, configSnap, controlSnap] = await tx.getAll(reverseRef, configRef, controlRef);
       const reverse = data<LineUidBinding<Timestamp>>(reverseSnap!);
       const control = data<LinePairingControl<Timestamp>>(controlSnap!);
-      if (!control && !configSnap!.exists && !reverse && !this.isAllowed(uid)) return;
+      if (!control && !configSnap!.exists && !reverse && !(await tx.get(this.db.doc(`users/${uid}`))).exists) return;
       if (reverse?.status === 'linked') {
         const forwardRef = this.db.doc(linePaths.binding(reverse.lineKey));
         const forward = data<LineBinding<Timestamp>>(await tx.get(forwardRef));
@@ -247,9 +244,5 @@ export class LinePairingService {
       if (configSnap!.exists) tx.update(configRef, { status: 'unlinked', updatedAt: now });
       tx.set(controlRef, { pairingGeneration: (control?.pairingGeneration ?? 0) + 1, invalidatedAt: now });
     });
-  }
-
-  private requireInvitation(uid: string): void {
-    if (!this.isAllowed(uid)) throw new HttpsError('permission-denied', 'LINE連携は招待制です。');
   }
 }

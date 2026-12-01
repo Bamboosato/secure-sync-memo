@@ -12,7 +12,6 @@ initializeApp();
 
 const enabled = defineBoolean('LINE_INTEGRATION_ENABLED', { default: false });
 const receivingEnabled = defineBoolean('LINE_RECEIVING_ENABLED', { default: false });
-const allowedUids = defineString('LINE_ALLOWED_UIDS', { default: '' });
 const channelId = defineString('LINE_CHANNEL_ID', { default: '' });
 const appOrigin = defineString('LINE_APP_ORIGIN', { default: '' });
 const DEFAULT_DAILY_LIMIT = 100;
@@ -22,11 +21,6 @@ const linkLimit = defineString('LINE_LINK_LIMIT', { default: String(DEFAULT_LINK
 const channelSecret = defineSecret('LINE_CHANNEL_SECRET');
 const accessToken = defineSecret('LINE_CHANNEL_ACCESS_TOKEN');
 const runtime = { region: 'asia-northeast1', maxInstances: 3, timeoutSeconds: 60 } as const;
-
-function invitationCheck(): (uid: string) => boolean {
-  const invited = new Set(allowedUids.value().split(',').map((uid) => uid.trim()).filter(Boolean));
-  return (uid) => invited.has(uid);
-}
 
 function positiveLimit(input: string, fallback: number): number {
   const value = input === '' ? fallback : Number(input);
@@ -49,7 +43,6 @@ export const lineWebhook = onRequest({
     const secret = channelSecret.value();
     const token = accessToken.value();
     if (!/^\d+$/.test(channel) || !secret || !token) throw new Error('LINE channel configuration is incomplete.');
-    const isAllowed = invitationCheck();
     const db = getFirestore();
     const handle = createLineWebhook({
       channelId: channel,
@@ -57,8 +50,8 @@ export const lineWebhook = onRequest({
       appLinkUrl: appLinkUrl(appOrigin.value()),
       receivingEnabled: receivingEnabled.value(),
       linkLimit: positiveLimit(linkLimit.value(), DEFAULT_LINK_LIMIT),
-      pairing: new LinePairingService(db, isAllowed),
-      inbox: new LineInboxService(db, isAllowed, positiveLimit(dailyLimit.value(), DEFAULT_DAILY_LIMIT)),
+      pairing: new LinePairingService(db),
+      inbox: new LineInboxService(db, positiveLimit(dailyLimit.value(), DEFAULT_DAILY_LIMIT)),
       api: new LineApi(token),
       log: (event, count) => logWarning(event, { count }),
     });
@@ -71,16 +64,19 @@ export const lineWebhook = onRequest({
   }
 });
 
-function ownerCallable<T>(requiresReceiving: boolean, run: (uid: string, data: unknown) => Promise<T>) {
+function ownerCallable<T>(pairing: boolean, run: (uid: string, data: unknown) => Promise<T>) {
   return onCall(runtime, async (request: CallableRequest<unknown>) => {
     request.rawRequest.res?.setHeader('Cache-Control', 'no-store');
-    if (!enabled.value() || (requiresReceiving && !receivingEnabled.value())) {
+    if (!enabled.value() || (pairing && !receivingEnabled.value())) {
       throw new HttpsError('unavailable', 'LINE連携は現在停止中です。');
     }
-    const uid = request.auth?.uid;
-    if (!uid || uid.includes('/')) throw new HttpsError('unauthenticated', 'ログインが必要です。');
+    const { auth } = request;
+    if (!auth?.uid || auth.uid.includes('/')) throw new HttpsError('unauthenticated', 'ログインが必要です。');
+    if (pairing && auth.token.firebase?.sign_in_provider !== 'google.com') {
+      throw new HttpsError('permission-denied', 'Googleアカウントでログインしてください。');
+    }
     try {
-      return await run(uid, request.data);
+      return await run(auth.uid, request.data);
     } catch (error) {
       if (error instanceof HttpsError) throw error;
       logError('line-callable-unavailable');
@@ -90,15 +86,15 @@ function ownerCallable<T>(requiresReceiving: boolean, run: (uid: string, data: u
 }
 
 export const lineBeginPairing = ownerCallable(true, (uid, data) =>
-  new LinePairingService(getFirestore(), invitationCheck()).begin(uid, (data as { linkToken?: unknown } | null)?.linkToken));
+  new LinePairingService(getFirestore()).begin(uid, (data as { linkToken?: unknown } | null)?.linkToken));
 
 export const linePreparePairing = ownerCallable(true, (uid, data) =>
-  new LinePairingService(getFirestore(), invitationCheck()).prepare(uid, data));
+  new LinePairingService(getFirestore()).prepare(uid, data));
 
 export const lineUnlink = ownerCallable(false, async (uid) => {
-  await new LinePairingService(getFirestore(), invitationCheck()).unlink(uid);
+  await new LinePairingService(getFirestore()).unlink(uid);
   return { unlinked: true };
 });
 
 export const lineDiscardInbox = ownerCallable(false, (uid, data) =>
-  new LineInboxService(getFirestore(), invitationCheck(), DEFAULT_DAILY_LIMIT).discard(uid, data));
+  new LineInboxService(getFirestore(), DEFAULT_DAILY_LIMIT).discard(uid, data));
