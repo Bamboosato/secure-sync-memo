@@ -37,8 +37,8 @@ flowchart TD
 | lineBindings/{lineKey} | uid, keyId, bindingId, status, linkedAt | サーバーのみ |
 | lineUidBindings/{uid} | lineKey, keyId, bindingId, status, linkedAt | サーバーのみ |
 | linePairingControl/{uid} | pairingGeneration（単調増加、解除後も保持）、invalidatedAt（解除時刻） | サーバーのみ |
-| linePairing/{nonceHash} | uid, lineKey, pairingGeneration, keyId, candidatePublicKeySpki, candidatePrivateKeyIv, candidatePrivateKeyCiphertext, expiresAt。対応する送信元からの確定・失敗、競合拒否の処理時に削除 | サーバーのみ |
-| lineLinkTokens/{tokenHash} | lineKey, issuedAt, expiresAt, preparation（uid, pairingGeneration, submitted） | サーバーのみ |
+| linePairing/{nonceHash} | uid, lineKey, pairingGeneration, lineBindingId, keyId, candidatePublicKeySpki, candidatePrivateKeyIv, candidatePrivateKeyCiphertext, expiresAt。対応する送信元からの確定・失敗、競合拒否の処理時に削除 | サーバーのみ |
+| lineLinkTokens/{tokenHash} | lineKey, issuedAt, expiresAt, preparation（uid, pairingGeneration, lineBindingId, submitted） | サーバーのみ |
 | lineLinkThrottle/{lineKey} | windowStart, count, expiresAt | サーバーのみ |
 | lineQuota/{uid}/days/{jstDate} | count | サーバーのみ |
 | lineMessageRoutes/{id} | uid, lineKey, bindingId, state | サーバーのみ |
@@ -51,6 +51,7 @@ id = SHA-256(UTF-8(JSON.stringify([channelId, message.id]))) の小文字hex。n
 - アプリ側でFirebase認証、許可UID、ロック解除を要求し、連携対象の確認と明示同意を得る。RSA-OAEP 2048bit/SHA-256鍵をブラウザで生成し、SPKI公開鍵と既存DEKで暗号化したPKCS8秘密鍵を認証済みAPIへ渡す。既存鍵は再利用し、未取り込みデータがある鍵を上書きしない。候補鍵はnonce単位のpairingにのみ保存し、有効configに書き込まない。
 - サーバーは暗号学的乱数256bitのnonceを生成し、ハッシュ、UID、keyId、期限（初期10分）、未使用状態を保存する。LINEの accountLink URLへ linkToken と nonce を渡す。link token発行時にそのハッシュ・lineKey・発行時刻を短命のサーバー専用レコードに保持し、準備時に照合する。生トークンは保存しない。pairingのlineKeyは必須とし、accountLinkのsource.userIdと照合する。nonceを認証情報やUIDそのものにしない。
 - 認証済み連携準備開始時にlinePairingControlの世代を取得し、候補鍵生成等の前に固定する。pairing保存のトランザクションで世代の一致を検証し記録する。解除は同じcontrolを読み世代を増加させる。古い処理はトランザクション再試行でも世代を取り直さない。accountLink確定時もcontrolとpairingの世代一致を検証する。解除後の新規明示開始のみ新世代を取得できる。
+- LINE ID側の世代は正引きbindingの `bindingId`（初回連携前は `null`）とし、準備開始時にUID側の世代とともに固定する。解除後も正引きに直前の `bindingId` を保持するため、途中で連携・解除が成立したLINE IDに対する旧世代の準備は、開始元UIDを問わず候補鍵登録時とaccountLink確定時に拒否できる。
 - accountLinkイベントの成功結果、nonce、期限、未使用、許可UIDを検証。正逆bindingとconfigをトランザクションで確認し、双方が未連携の場合のみ確定、nonce消費。config・正逆binding・nonceを同一commitで更新し、linkedAtはサーバー確定時刻とする。既存configのkeyIdが候補と異なる場合は拒否し再開始を案内する。競合で敗れた候補・期限切れ候補は破棄し（期限切れ文書はTTLで後日削除、認可は期限の直接判定）、有効鍵は変更しない。既存の異なる紐付けは拒否し、同一イベント再配信は冪等。失敗イベントでは連携しない。未確定の鍵設定を有効化しない。設定画面は状態購読で結果を表示。
 - 解除はFirebase本人認証のみ（DEK不要）のAPIで正逆bindingとconfig.statusを同時無効化。同一commitでpairingGenerationを増加し未確定pairingを論理的に無効化し、遅延accountLinkによる再有効化を防止する。既存鍵・Inbox・receiptは維持し、残Inboxの自動取込を継続する。再連携は公式フローを再実行し新bindingIdを発行。旧メッセージはroute記録およびlinkedAtによる発生日時判定で新UIDへ配送しない。鍵削除・ローテーションは対象外。
 - 復号不能時は既存リカバリーキーでDEK復旧を案内し、Inboxを勝手に削除しない。link tokenは10分・一回限り、nonceは10〜255文字（256bit乱数のBase64urlを採用）は2026-12-01の公式資料と整合。友だち追加が連携前提であり、期限切れ・使用済みtokenではWebhookが届かないため画面で期限切れ再開始を案内する。LINE連携完了時は解除方法を通知する。
@@ -131,7 +132,7 @@ LINE由来のメモは外部画像等を自動取得しない。既存MarkdownPr
 | T19 | 解除後の取消・取消先着 | 元UIDのみ処理、別UIDへの配送なし、取消通知 |
 | T20 | 連携URL・ログ・キャッシュ | トークンやnonce、本文を永続ログ・キャッシュに残さない。チャネルアクセストークン・シークレットがクライアント/Gitにない |
 | T21 | 未処理旧イベントの再連携後到着、日時境界、解除競合 | 新UIDへ配送なし、同一ミリ秒・不正日時拒否 |
-| T22 | 同時連携、候補鍵競合、期限切れ、途中離脱 | 有効鍵不変、正逆bindingと鍵が原子的に確定。準備中解除・遅延accountLinkは世代不一致で拒否 |
+| T22 | 同時連携、候補鍵競合、期限切れ、途中離脱 | 有効鍵不変、正逆bindingと鍵が原子的に確定。準備中解除や、別UIDの解除後に初めて届く旧世代のaccountLinkは、UID・LINE ID側の世代照合で拒否 |
 | T23 | 部分commit、既存note/receipt流用、予約ID直接作成 | Rules拒否、正常3操作のみ成功 |
 | T24 | LINE内・外部ブラウザの認証 | 連携完了または安全な再開始、トークン非残留 |
 | T25 | ロック中の連携解除 | DEKなしで新規受信停止、残Inbox保持・解除後自動取込・空確認後監視終了 |

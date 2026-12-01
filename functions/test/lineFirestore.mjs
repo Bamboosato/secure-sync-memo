@@ -222,6 +222,32 @@ test('T22 unlink invalidates an in-flight begin, older unclaimed tokens, and del
   assert.equal(await read(linePaths.config(uidA)), undefined);
 });
 
+test('T17/T22 a LINE-side generation change retires a different UID’s pending preparation', async () => {
+  const waitingToken = 'synthetic-unsubmitted-preparation';
+  await pairing.rememberLinkToken(waitingToken, lineA, now);
+  await pairing.begin(uidB, waitingToken);
+  const delayedNonce = await submit(uidB, lineA, keyB, 'synthetic-pending-confirmation');
+  await link(uidA, lineA, keyA, 'synthetic-current-connection');
+  await pairing.unlink(uidA);
+
+  assert.ok(await read(linePaths.pairing(hash(delayedNonce))));
+  assert.equal(await pairing.complete(lineA, 'ok', delayedNonce), false);
+  assert.equal(await read(linePaths.pairing(hash(delayedNonce))), undefined);
+  assert.equal(await read(linePaths.config(uidB)), undefined);
+  assert.equal(await read(linePaths.uidBinding(uidB)), undefined);
+  assert.equal((await read(linePaths.binding(lineA))).status, 'unlinked');
+
+  await assert.rejects(pairing.begin(uidB, waitingToken), { code: 'failed-precondition' });
+  await assert.rejects(pairing.prepare(uidB, {
+    linkToken: waitingToken, keyId: keyB.keyId, consentVersion: 1, candidateKey: keyB.candidateKey,
+  }), { code: 'failed-precondition' });
+
+  now = Date.now() + 1000;
+  await link(uidB, lineA, keyB, 'synthetic-fresh-connection');
+  assert.equal((await read(linePaths.binding(lineA))).uid, uidB);
+  assert.equal((await read(linePaths.config(uidB))).keyId, keyB.keyId);
+});
+
 test('T16 routes two users to independently encrypted inboxes and keeps routing metadata body-free', async () => {
   const [timeA, timeB] = await Promise.all([
     link(uidA, lineA, keyA, 'synthetic-link-a'), link(uidB, lineB, keyB, 'synthetic-link-b'),

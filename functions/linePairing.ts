@@ -91,23 +91,37 @@ export class LinePairingService {
     const configRef = this.db.doc(linePaths.config(uid));
     const userRef = this.db.doc(`users/${uid}`);
 
-    // Capture the generation once. A Firestore retry must not adopt a generation created by unlink.
-    const pairingGeneration = data<LinePairingControl<Timestamp>>(await controlRef.get())?.pairingGeneration ?? 0;
+    // A Firestore retry must not adopt a newer UID or LINE-side generation.
+    const [initialTokenSnap, initialControlSnap] = await this.db.getAll(tokenRef, controlRef);
+    const initialToken = data<LineLinkToken<Timestamp>>(initialTokenSnap!);
+    if (!initialToken) throw startAgain();
+    const pairingGeneration = data<LinePairingControl<Timestamp>>(initialControlSnap!)?.pairingGeneration ?? 0;
+    const forwardRef = this.db.doc(linePaths.binding(initialToken.lineKey));
+    const initialForward = data<LineBinding<Timestamp>>(await forwardRef.get());
+    if (initialForward?.status === 'linked') throw startAgain();
+    const lineBindingId = initialForward?.bindingId ?? null;
     return this.db.runTransaction(async (tx) => {
-      const [tokenSnap, controlSnap, configSnap, userSnap] = await tx.getAll(tokenRef, controlRef, configRef, userRef);
+      const [tokenSnap, controlSnap, configSnap, userSnap, forwardSnap] =
+        await tx.getAll(tokenRef, controlRef, configRef, userRef, forwardRef);
       const token = data<LineLinkToken<Timestamp>>(tokenSnap!);
       const control = data<LinePairingControl<Timestamp>>(controlSnap!);
       const config = data<LineConfig<Timestamp>>(configSnap!);
-      if (!userSnap!.exists || !token || token.expiresAt.toMillis() <= this.clock() ||
+      const forward = data<LineBinding<Timestamp>>(forwardSnap!);
+      if (!userSnap!.exists || !token || token.lineKey !== initialToken.lineKey ||
+          token.expiresAt.toMillis() <= this.clock() ||
           (control?.pairingGeneration ?? 0) !== pairingGeneration ||
           (control?.invalidatedAt && token.issuedAt.toMillis() <= control.invalidatedAt.toMillis()) ||
-          config?.status === 'linked' ||
+          config?.status === 'linked' || forward?.status === 'linked' ||
+          (forward?.bindingId ?? null) !== lineBindingId ||
           (token.preparation && (token.preparation.uid !== uid ||
-            token.preparation.pairingGeneration !== pairingGeneration || token.preparation.submitted))) {
+            token.preparation.pairingGeneration !== pairingGeneration ||
+            token.preparation.lineBindingId !== lineBindingId || token.preparation.submitted))) {
         throw startAgain();
       }
       if (!control) tx.create(controlRef, { pairingGeneration });
-      if (!token.preparation) tx.update(tokenRef, { preparation: { uid, pairingGeneration, submitted: false } });
+      if (!token.preparation) {
+        tx.update(tokenRef, { preparation: { uid, pairingGeneration, lineBindingId, submitted: false } });
+      }
       return { existingKeyId: config?.keyId ?? null };
     });
   }
@@ -140,13 +154,14 @@ export class LinePairingService {
         throw startAgain();
       }
       const forward = data<LineBinding<Timestamp>>(await tx.get(this.db.doc(linePaths.binding(token.lineKey))));
-      if (forward?.status === 'linked' ||
+      if (forward?.status === 'linked' || (forward?.bindingId ?? null) !== generation.lineBindingId ||
           (config ? candidate !== undefined || config.keyId !== keyId : candidate === undefined)) {
         throw startAgain();
       }
       const material = (config ?? candidate)!;
       const pending: LinePairing<Timestamp> = {
         uid, lineKey: token.lineKey, keyId, pairingGeneration: generation.pairingGeneration,
+        lineBindingId: generation.lineBindingId,
         candidatePublicKeySpki: material.publicKeySpki,
         candidatePrivateKeyIv: material.privateKeyIv,
         candidatePrivateKeyCiphertext: material.privateKeyCiphertext,
@@ -184,6 +199,7 @@ export class LinePairingService {
       const control = data<LinePairingControl<Timestamp>>(controlSnap!);
       if (!userSnap!.exists || (control?.pairingGeneration ?? 0) !== pending.pairingGeneration ||
           pending.expiresAt.toMillis() <= this.clock() ||
+          (forward?.bindingId ?? null) !== pending.lineBindingId ||
           forward?.status === 'linked' || reverse?.status === 'linked' || config?.status === 'linked' ||
           (config && config.keyId !== keyId)) {
         // A redelivered callback must not link later if an existing binding is removed.

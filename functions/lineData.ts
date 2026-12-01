@@ -61,6 +61,7 @@ export interface LinePairing<Timestamp> {
   uid: string;
   lineKey: string;
   pairingGeneration: number;
+  lineBindingId: string | null;
   keyId: string;
   candidatePublicKeySpki: string;
   candidatePrivateKeyIv: string;
@@ -72,7 +73,7 @@ export interface LineLinkToken<Timestamp> {
   lineKey: string;
   issuedAt: Timestamp;
   expiresAt: Timestamp;
-  preparation?: { uid: string; pairingGeneration: number; submitted: boolean };
+  preparation?: { uid: string; pairingGeneration: number; lineBindingId: string | null; submitted: boolean };
 }
 
 export interface LineLinkThrottle<Timestamp> {
