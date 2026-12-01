@@ -1,0 +1,183 @@
+# Secure Sync Memo — LINE連携 画面・処理詳細設計書
+
+版: 0.4（送信取消方針確定の追補） / 2026-12-01
+対応文書: line-integration-requirements-v0.4.md
+
+## 1. 現行実装と変更方針
+調査元: https://github.com/Bamboosato/secure-sync-memo （main、取得ツリー 6681990c6318ce41762e6082ae37b4cd1430b0d5）。
+- src/lib/notes.ts: subscribeToNotes は updatedAt 降順の onSnapshot、saveNote は title.trim().slice(0,500)、タグ最大20・各64、JSON {body} を encryptText で暗号化し setDoc。通常保存は変更せず、暗号化ドキュメント生成を共通化する。
+- src/lib/crypto.ts: encryptText/decryptText はAES-GCM、セッションDEKは非抽出可能でも暗号処理可能。秘密鍵のPKCS8をBase64化して既存DEKで暗号化する。DEKの抽出不要。
+- src/lib/userKey.ts: パスフレーズ変更はDEK再ラップ。既存ユーザー鍵ドキュメントの許可フィールドは変更しない。
+- src/App.tsx: user/dek を条件とする購読、ロック解除、キャッシュ鍵復元、トースト、設定画面が存在。独立した取り込みhookを追加。
+- firestore.rules: 本人限定、厳格なフィールド検証、createdAt不変、encVersion=1。通常notesルールは維持し、LINE予約IDの新規作成条件のみ追加。
+- firebase.json: Functions設定なし。HostingのSPA rewriteは維持し、WebhookはFunctionsのHTTPS URLを直接登録。
+
+## 2. 構成
+```mermaid
+flowchart TD
+ A[利用者A/Bの個人LINE] --> L[共通LINE公式アカウント]
+ L --> W[HTTPS Webhook: Cloud Functions]
+ W --> B[LINE IDからUIDを解決]
+ B --> I[UID別 Firestore 暗号化Inbox]
+ I --> C[解除済みPWA: 自動取り込み]
+ C --> N[既存notes: AES-GCM本文]
+ C --> R[取込済み記録]
+ C --> S[設定・状態表示]
+```
+サーバーはLINEチャネルシークレット、チャネルアクセストークンと公開鍵を利用し、既存DEKや復号秘密鍵を持たない。Admin SDKの権限は必要なプロジェクトに限定。チャネルシークレットとチャネルアクセストークンはSecret Manager等に置き、必要なFunctionsだけに付与し、VITE環境変数やGitに含めない。
+
+## 3. データモデル
+既存 /users/{uid} と /users/{uid}/notes/{noteId} のフィールドは変更しない。追加領域:
+
+| パス | フィールド（主要） | アクセス |
+|---|---|---|
+| users/{uid}/lineConfig/current | status, keyId, publicKeySpki, privateKeyIv, privateKeyCiphertext, updatedAt | 本人読取、設定APIのみ書込 |
+| users/{uid}/lineInbox/{id} | version, keyId, wrappedKey, iv, ciphertext, receivedAt | 本人読取、取込時のみ条件付き削除、作成はサーバー |
+| users/{uid}/lineReceipts/{id} | state(imported/cancelled), completedAt, cancelledAt（任意、サーバーのみ更新） | 本人読取、取込時のみ条件付き作成、取消はサーバー |
+| lineBindings/{lineKey} | uid, keyId, bindingId, status, linkedAt | サーバーのみ |
+| lineUidBindings/{uid} | lineKey, keyId, bindingId, status, linkedAt | サーバーのみ |
+| linePairingControl/{uid} | pairingGeneration（単調増加、解除後も保持） | サーバーのみ |
+| linePairing/{nonceHash} | uid, lineKey, pairingGeneration, keyId, candidatePublicKeySpki, candidatePrivateKeyIv, candidatePrivateKeyCiphertext, expiresAt, state | サーバーのみ |
+| lineLinkTokens/{tokenHash} | lineKey, issuedAt, expiresAt | サーバーのみ |
+| lineLinkThrottle/{lineKey} | windowStart, count, expiresAt | サーバーのみ |
+| lineQuota/{uid}/days/{jstDate} | count | サーバーのみ |
+| lineMessageRoutes/{id} | uid, lineKey, bindingId, state | サーバーのみ |
+
+id = SHA-256(UTF-8(JSON.stringify([channelId, message.id]))) の小文字hex。noteId = line_ + id。イベントIDではなくメッセージIDを採用し取消と再配信を同一キーで扱う。receiptは本文を含めず、初期は期限なしで保持（削除済みメモの再生成防止）。Inboxは取込成功・取消・明示破棄まで保持し自動TTLは設定しない。暗号文・鍵文字列は不要なインデックスを除外する。
+
+## 4. 鍵と紐付け（LINE公式アカウント連携API）
+- lineKey = SHA-256(JSON.stringify([channelId,lineUserId])) のhex。bindingIdは連携ごとの乱数ID。正逆インデックスを同一トランザクションで管理し、双方の一意性を保証する。初期はサーバー設定の許可UIDのみ利用可。一般公開しない。
+- 公式アカウントに「連携開始」と送信すると、署名検証済み1対1イベントのuserIdに対してLINEの link token 発行APIを呼び、固定のアプリHTTPS URLへ誘導する。トークンは短命・一回限りとして扱い、ログ・分析・永続キャッシュに残さない。URLは外部リダイレクトを許さない。既存PWAのService Workerで連携URLをキャッシュしない。
+- アプリ側でFirebase認証、許可UID、ロック解除を要求し、連携対象の確認と明示同意を得る。RSA-OAEP 2048bit/SHA-256鍵をブラウザで生成し、SPKI公開鍵と既存DEKで暗号化したPKCS8秘密鍵を認証済みAPIへ渡す。既存鍵は再利用し、未取り込みデータがある鍵を上書きしない。候補鍵はnonce単位のpairingにのみ保存し、有効configに書き込まない。
+- サーバーは暗号学的乱数256bitのnonceを生成し、ハッシュ、UID、keyId、期限（初期10分）、未使用状態を保存する。LINEの accountLink URLへ linkToken と nonce を渡す。link token発行時にそのハッシュ・lineKey・発行時刻を短命のサーバー専用レコードに保持し、準備時に照合する。生トークンは保存しない。pairingのlineKeyは必須とし、accountLinkのsource.userIdと照合する。nonceを認証情報やUIDそのものにしない。
+- 認証済み連携準備開始時にlinePairingControlの世代を取得し、候補鍵生成等の前に固定する。pairing保存のトランザクションで世代の一致を検証し記録する。解除は同じcontrolを読み世代を増加させる。古い処理はトランザクション再試行でも世代を取り直さない。accountLink確定時もcontrolとpairingの世代一致を検証する。解除後の新規明示開始のみ新世代を取得できる。
+- accountLinkイベントの成功結果、nonce、期限、未使用、許可UIDを検証。正逆bindingとconfigをトランザクションで確認し、双方が未連携の場合のみ確定、nonce消費。config・正逆binding・nonceを同一commitで更新し、linkedAtはサーバー確定時刻とする。既存configのkeyIdが候補と異なる場合は拒否し再開始を案内する。競合で敗れた候補・期限切れ候補は破棄し（期限切れ文書はTTLで後日削除、認可は期限の直接判定）、有効鍵は変更しない。既存の異なる紐付けは拒否し、同一イベント再配信は冪等。失敗イベントでは連携しない。未確定の鍵設定を有効化しない。設定画面は状態購読で結果を表示。
+- 解除はFirebase本人認証のみ（DEK不要）のAPIで正逆bindingとconfig.statusを同時無効化。同一commitでpairingGenerationを増加し未確定pairingを論理的に無効化し、遅延accountLinkによる再有効化を防止する。既存鍵・Inbox・receiptは維持し、残Inboxの自動取込を継続する。再連携は公式フローを再実行し新bindingIdを発行。旧メッセージはroute記録およびlinkedAtによる発生日時判定で新UIDへ配送しない。鍵削除・ローテーションは対象外。
+- 復号不能時は既存リカバリーキーでDEK復旧を案内し、Inboxを勝手に削除しない。link tokenは10分・一回限り、nonceは10〜255文字（256bit乱数のBase64urlを採用）は2026-12-01の公式資料と整合。友だち追加が連携前提であり、期限切れ・使用済みtokenではWebhookが届かないため画面で期限切れ再開始を案内する。LINE連携完了時は解除方法を通知する。
+
+- LINE内ブラウザでGoogle認証が失敗する場合に備え、外部ブラウザで同じ固定HTTPS連携URLを開く案内を用意する。短命link tokenは必要なURL引継ぎに限り使用し、ログ・分析・永続ストレージに保存しない。期限切れは再開始。実機PoCで通常導線が成立すれば追加回避実装は不要。
+- ロック画面にも認証済み利用者向けの連携解除導線を設ける。解除後の残Inboxは次回解除時に取り込む。
+
+## 5. Webhook処理（LINE-03/04/08/09/12）
+- POSTのみ。rawBodyに対するHMAC-SHA256をチャネルシークレットで計算し、X-Line-Signatureを定数時間比較。JSONパース前に検証。不正署名は拒否。空eventsの検証要求は成功応答。
+- 各イベントを独立処理。source.type=user、message.type=textを条件とし、lineKeyから有効なbindingと逆引きを解決し、許可UIDを確認する。未連携時は連携開始コマンドのみ処理。その他の未連携イベントは書込なしで拒否する。連携開始は送信元ごとに10分間3回を初期上限とし、短命カウンタで制御する。上限値は運用設定とする。accountLinkイベントは別処理。空白だけ・対象外形式は保存しない。本文やIDトークン、コードをログに出さない。
+- メッセージ全体をUTF-8で暗号化。ランダムAES-256鍵、12byte IV、AES-GCM 128bit tag、RSA-OAEP SHA-256でAES鍵をラップ。Base64標準形式。AADはUTF-8 JSON配列 [1,uid,id,keyId]（両側で同一シリアライズ）。ciphertextは暗号文とtagを連結。version=1。
+- イベントtimestampがlinkedAt以下、欠落または不正なら拒否する（同一ミリ秒も安全側で拒否）。トランザクションで正逆bindingのUID・bindingId・keyId・有効性とtimestamp > linkedAtを再確認し、route/receipt/Inboxの存在を確認。routeが既存なら新UIDへの配送を含め再作成しない。未存在時のみUID別日次カウンタ（初期100件/JST日、Asia/Tokyoの受信処理日で算出）を確認し、Inbox・route・カウンタ更新を原子的に確定。上限超過は拒否をrouteに記録し、保存されない旨を返信する。暗号化はトランザクション外で行う。永続化後に受信返信を試行し、失敗は保存に影響させない。
+- 複数イベント中に一時障害があれば非2xxで再配信を促す。再配信をLINE側で有効化。永続化済みイベントは冪等処理。同じ送信元・元の連携世代で受信済みの場合は可能な範囲で受信済み返信を試みる。返信トークン失効・再利用失敗は許容。返信はベストエフォート。
+- unsend: 同じidを算出し、routeの元UIDとlineKeyを照合してトランザクションでInbox削除とcancelled receipt作成（未取り込みの場合）。route未存在なら現在のbindingに依存せずグローバル取消routeを作り後続配送を抑止。解除後も元UIDに対して処理する。既にimportedなら対応する予約IDのメモを完全削除し、receipt.state=cancelled、cancelledAt=serverTimestamp、routeの取消状態を同一transactionで確定する。編集済み・ゴミ箱内も対象。元UIDと元lineKeyの照合を必須とする。メモが既にない場合も取消記録を保持。取消通知には本文を含めない。2026-12-01に確定。編集済み・ゴミ箱内の削除を含め、連携前に各利用者へ明示し同意を得る。取消が先着しても後続受信を抑止。routeは本文を持たず初期は期限なし。未連携・旧世代イベントはlinkedAt判定で拒否し、原則routeを書かない。上限超過等の有効連携中の拒否は本文なしのrouteを保持する。route未存在の取消は現在のbindingに依存せず取消routeを作成する（取消先着を確実に抑止するための例外）。
+
+## 6. 自動取り込み（LINE-05/06/07/08/11）
+- hook useLineInboxImport(uid, dek, status) をAppに追加。認証・ロック解除済みで連携済みなら購読。連携履歴なしは購読なし。連携解除済みは起動・ロック解除・復帰・通信復旧で残Inboxをサーバー確認し、残件がある間のみ購読、空をサーバーで確認後終了。キャッシュのみの空判定では終了しない。onSnapshot、visibilitychangeでvisible、online、解除時に処理を起動。単一実行キューで同一タブ内の並行処理を抑止。オフライン時は待機。
+- Inboxを受信日時順（同値はid順）に処理。秘密鍵をDEKで復号し、RSA秘密鍵を非抽出可能でimport。AES鍵を復号しAAD付きGCM復号。破損・未知version・keyId不一致は保持し、他の正常項目は続行。
+- CRLF/CRをLFに正規化。最初の非空行をtrimしてタイトルとする。後続行の改行・空白は維持。1行のみ（後続が空白のみを含む）は原文を本文に保持。500 UTF-16コード単位を超えるタイトルはサロゲートペアを分断せず切り詰め、原文全体を本文に保持。URLも同じ。空白のみはWebhookで除外。
+- 通常メモの暗号化形式 JSON {body}、encVersion=1、tags=['LINE']、isPinned=false、isDeleted=false。createdAt/updatedAtはserverTimestamp（取込時刻）。受信日時はInboxに保持するが通常メモへの追加フィールドは設けない。新規メモのsortOrderは既存computeTopSortOrderを使用し、既存順序を変更しない。同時追加時の同値は既存ソート仕様を確認し決定的順序を確保。
+- 暗号化済みnoteを用意してオンラインFirestore transactionを開始。Inbox、receipt、対象noteを全て先にread。Inboxがない、receiptがある場合は新規作成しない。noteが既に存在する場合は想定外衝突としてエラーを記録しInboxを保持し、上書きしない。正常時はnote作成、receipt(imported)作成、Inbox削除を同一commit。通常saveNoteのsetDocを直接呼ばない。
+- commit成功後のみ成功通知。失敗はInbox保持、指数バックオフ（2秒〜60秒）で再試行。権限・復号エラーは無限再試行せず設定状態変更/再起動で再確認。ロック/ログアウト/UID変更で購読解除、タイマー取消、世代トークンを無効化し新規処理を止める。送信済みcommitは取消不能だが暗号文のみ。古いセッションからUI更新しない。
+- 既存選択メモ・下書き・編集状態を変更しない。通常notes購読で一覧反映。手動保存設定と独立。
+
+## 7. Security Rules
+既存default deny、本人限定、通常notes検証を維持する。lineConfigは本人readのみ。Inboxは本人read、create/update拒否。receiptは本人read、update/delete拒否。サーバー専用領域は全クライアント拒否。
+
+LINE予約ID `line_` + 64桁hex のnote新規作成、対応receipt新規作成、Inbox削除の各許可条件に共通の状態遷移検証を適用する。通常notesの新規作成許可から予約IDを除外する（RulesのOR評価による迂回を防ぐ）。
+
+| 対象 | commit前 | commit後 |
+|---|---|---|
+| Inbox/{id} | 存在 | 不存在 |
+| notes/line_{id} | 不存在 | 存在し既存note形式に適合 |
+| lineReceipts/{id} | 不存在 | imported状態で存在 |
+
+exists/getとgetAfterによる事前・事後検証を用いる。不存在判定はRulesで利用可能な構文をEmulatorで確認する（未確認のexistsAfter関数を前提にしない）。ID対応、本人UID、receiptの許可フィールド・型・時刻を検証する。既存メモの編集・削除は従来どおり。ただしLINE予約IDの更新は取消receiptがないことを条件にし、取消済みメモの新規作成・復活を拒否する。取消検知後は該当編集中の下書き・復号表示・保留保存を破棄し通知する。オフラインキャッシュや既に外部へコピーされた内容の即時消去は保証できない。再接続時に同期して表示を除去する。暗号文の意味的正しさはクライアント責務。Admin SDKの取消・設定・明示破棄はサーバーで認可・整合性を保証する。明示破棄は再配信抑止記録も原子的に保持する。Rulesのアクセス回数上限をEmulatorで検証する。
+
+## 8. 画面設計
+既存SettingsDialogに「LINE連携」セクションを追加。スマホでは縦配置、既存ダイアログの操作規則を踏襲。
+| 状態 | 表示・操作 |
+|---|---|
+| 未設定 | 連携開始、公式アカウント追加案内、平文タイトル注意、管理者・Webhookの平文アクセス可能性への同意 |
+| 連携待ち | 共通公式アカウントの案内、LINEで連携開始、公式連携画面への誘導、期限切れ時の再開始 |
+| 連携済み | 連携状態、未取込件数、最終取込結果、解除 |
+| 解除済み | 新規受信停止、残Inbox件数、再連携、未取込分破棄（確認） |
+| 障害 | 一般化したエラーと対処案。本文・鍵を表示しない |
+ロック中は解除操作のみ可能とし、鍵を要求しない。取消通知は本人read可能なreceipt.cancelledAtを参照して本文なしで表示する。連携前に送信取消で編集済み・ゴミ箱内のメモも完全削除されることを明示し、同意を得る。取り込みボタンは設けない。成功トーストは件数をまとめる。失敗は連続トーストを抑制。LINE返信は「メモを受信しました。アプリのロック解除後に自動保存されます。」
+
+LINE由来のメモは外部画像等を自動取得しない。既存MarkdownPreviewの挙動を確認し、必要時のみ予約noteIdを用いた表示制限を追加する。URLの明示クリックは許容する。既存メモの表示仕様は変更しない。
+
+## 9. 実装単位（提案）
+- functions/: webhook、accountLink準備/disable/discard callable、暗号化、トランザクション、テスト。既存フロントと依存を分離。
+- src/lib/lineCrypto.ts、lineMessage.ts、lineInbox.ts、src/hooks/useLineInboxImport.ts、src/components/LineIntegrationSettings.tsx を新設。
+- notes.ts: 暗号化ドキュメント生成の共通化。App.tsx、SettingsDialog.tsx、firebase.json、firestore.rules、firestore.indexes.jsonを必要範囲で変更。
+- PR1: 変換・暗号相互運用・データ/Rules、PR2: Webhook・公式紐付け・利用者別ルーティング、PR3: 自動取込・設定UI・統合。各PRは既存機能を壊さず、未完成機能は無効状態。
+
+## 10. テスト・受入基準
+| ID | 観点 | 期待結果 |
+|---|---|---|
+| T01 | 複数行、空行、CRLF、1行、URL、絵文字、500境界 | 変換仕様通り、原文欠落なし |
+| T02 | Node暗号化→Web Crypto復号、鍵誤り、AAD/暗号文改変 | 正常復号、不正は拒否 |
+| T03 | 署名不正、他LINE ID、グループ、対象外 | Inbox作成なし |
+| T04 | link token/nonce期限・再使用・別UID・失敗イベント | 不正紐付けなし |
+| T05 | 未起動/ロック中送信→解除 | 操作なしで通常メモ化 |
+| T06 | 解除中送信、復帰、通信復旧 | 自動反映 |
+| T07 | 同一イベント再配信、2端末同時取込 | 1件のみ、既存編集上書きなし |
+| T08 | commit失敗、応答消失、再起動 | Inbox保持または原子的完了、欠落なし |
+| T09 | メモ削除後の再配信、取消先着・取込競合 | 再生成なし、取消時は編集済み含め完全削除・通知、保留保存で復活しない |
+| T10 | 他UID、未認証、直接Inbox作成、単独削除 | Rules拒否 |
+| T11 | パスフレーズ変更・リカバリー・別端末 | 同じDEKで連携鍵復号 |
+| T12 | ロック・ログアウト・アカウント切替中 | 新規処理停止、旧UI更新なし |
+| T13 | 下書き編集中、手動保存モード、並び替え | 下書き維持、LINEメモ自動保存 |
+| T14 | 連携解除・再連携・返信失敗 | 新規受信停止、既存データ維持 |
+| T15 | 未連携・既存PWA・オフライン・検索・編集 | 回帰なし |
+| T16 | 2利用者の同時受信・別鍵・別UID | 各自のInboxとメモにのみ保存、相互復号不可 |
+| T17 | 同一LINE ID/UIDの競合・解除後再連携 | 一対一維持、旧イベントの新UID配送なし |
+| T18 | 未招待UID・日次上限・再配信 | 連携拒否、上限超過保存なし、重複カウントなし |
+| T19 | 解除後の取消・取消先着 | 元UIDのみ処理、別UIDへの配送なし、取消通知 |
+| T20 | 連携URL・ログ・キャッシュ | トークンやnonce、本文を永続ログ・キャッシュに残さない。チャネルアクセストークン・シークレットがクライアント/Gitにない |
+| T21 | 未処理旧イベントの再連携後到着、日時境界、解除競合 | 新UIDへ配送なし、同一ミリ秒・不正日時拒否 |
+| T22 | 同時連携、候補鍵競合、期限切れ、途中離脱 | 有効鍵不変、正逆bindingと鍵が原子的に確定。準備中解除・遅延accountLinkは世代不一致で拒否 |
+| T23 | 部分commit、既存note/receipt流用、予約ID直接作成 | Rules拒否、正常3操作のみ成功 |
+| T24 | LINE内・外部ブラウザの認証 | 連携完了または安全な再開始、トークン非残留 |
+| T25 | ロック中の連携解除 | DEKなしで新規受信停止、残Inbox保持・解除後自動取込・空確認後監視終了 |
+| T26 | URL・外部画像記法を含むLINEメモ | 自動外部通信なし、明示リンク操作は可能 |
+
+T18ではJST日付境界、連携開始頻度制限も確認する。T14では返信失敗後の再配信を確認する。
+
+実装後に npm test/typecheck/build、Functionsテスト、Rules Emulator、実LINEとiOS/PC実機を実施。設計時点では未実施。
+
+## 11. 導入・残課題
+Blaze移行の可否、リージョン、現行LINE APIの再配信/取消/返信制約、Functions runtime、既存UIの詳細・sortOrder同値処理を実装前に確認。公式資料: https://developers.line.biz/en/docs/messaging-api/linking-accounts/ 、 https://developers.line.biz/en/docs/messaging-api/receiving-messages/ 、https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/ 、https://firebase.google.com/docs/firestore/manage-data/transactions 。2026-12-01に公式資料を照合済み。設計時点では実機確認・課金設定・コード変更は未実施。解除後Inbox保持、公式連携方式、鍵方式を採用する。送信取消時の完全削除は2026-12-01に仕様確定。
+
+## 改訂履歴
+- v0.4 追補（2026-12-01）: 送信取消時の完全削除方針を確定。短命link tokenレコードとメッセージIDの共通エンコードを明記。
+- v0.4: DR-01〜04追補、公式仕様照合、送信取消の完全削除案を追加（承認待ち）。
+- v0.1: 初期個人利用案。
+- v0.2: 共通公式アカウント、招待制複数UID、公式アカウント連携API、利用者分離・再連携競合・費用制御を追加。既存のメモ変換・自動取り込み仕様を維持。
+- v0.3: P1-01〜03、P2-01〜05、P3-01〜03を反映しT21〜T26を追加。
+
+## 付録 A. レビュー指摘対応表
+| ID | 反映先 | 対応内容・確認条件 |
+|---|---|---|
+| P1-01 | §3–5, T21 | linkedAtと世代の再検証、旧イベント拒否 |
+| P1-02 | §3–4, T22 | 候補鍵分離、原子的確定、競合拒否 |
+| P1-03 | §7, T23 | 事前事後状態、予約IDの迂回防止 |
+| P2-01 | §4, T24 | 外部ブラウザ導線、PoCで必要性判断 |
+| P2-02 | §4・8, T25 | ロック中の解除 |
+| P2-03 | §3・5, T18 | 発行頻度制限、不要な書込抑制 |
+| P2-04 | §5, T14 | 再配信時の受信済み返信 |
+| P2-05 | §8, T26 | 外部通信の確認と必要時の制限 |
+| P3-01 | §6 | 取り込み日時を維持 |
+| P3-02 | §3・5, T18 | JST日付境界 |
+| P3-03 | 要件 §2 | テーブル分断修正 |
+
+設計反映済みであり、実装・試験合格を意味しない。追加判断: 同一ミリ秒のイベント拒否、連携開始3回/10分、未連携イベントの不要なroute省略、LINE予約IDの新規作成制限。差分レビューで確認する。
+
+## 付録 B. 公式仕様照合（2026-12-01）
+- [アカウント連携](https://developers.line.biz/ja/docs/messaging-api/linking-accounts/): 友だち追加、10分・一回限りのlink token、nonce 10〜255文字、成功/失敗イベント、無効token時はイベントなし。設計整合。
+- [Webhook受信](https://developers.line.biz/en/docs/messaging-api/receiving-messages/): 再配信は順序逆転・重複があり得る。イベント識別にはwebhookEventId、メモ/取消の対象識別にはmessage.idを使用する。再配信は完全な配送保証ではない。非同期処理は推奨だが初期は短い永続化処理を応答前に完了させ、応答後の未保証処理に依存しない。取消後の閲覧・利用防止が推奨されるため完全削除案へ変更。
+- [署名検証](https://developers.line.biz/ja/docs/messaging-api/verify-webhook-signature/): 未改変rawBody、HMAC-SHA256、署名ヘッダーの検証に整合。
+- 返信はベストエフォート。返信トークンの具体的時間制限、APIレート制限、料金、利用規約全体の確認はPR2で実施。API実行試験は未実施。
+
+## 付録 C. 追補対応
+| ID | 反映先 | 確認条件 |
+|---|---|---|
+| DR-01 | §3・4/T22 | 解除前世代の確定拒否 |
+| DR-02 | §6/T25 | 残Inbox取込・監視終了 |
+| DR-03 | §3・5・8/T09・19 | cancelledAt通知、公式推奨に沿う完全削除案 |
+| DR-04 | §2/T20 | アクセストークンの秘密管理 |

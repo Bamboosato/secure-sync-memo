@@ -201,6 +201,35 @@ service cloud.firestore {
             data.sortOrder <= 1000000000000000));
     }
 
+    function lineReceiptPath(userId, id) {
+      return /databases/$(database)/documents/users/$(userId)/lineReceipts/$(id);
+    }
+
+    function lineMessageIdFromNote(noteId) {
+      return noteId.split('_')[1];
+    }
+
+    function isLineNoteId(noteId) {
+      return noteId.matches('line_[0-9a-f]{64}');
+    }
+
+    function isLineImport(userId, id) {
+      let noteId = 'line_' + id;
+      let note = /databases/$(database)/documents/users/$(userId)/notes/$(noteId);
+      let inbox = /databases/$(database)/documents/users/$(userId)/lineInbox/$(id);
+      let receipt = lineReceiptPath(userId, id);
+      // Each write validates the same transition. Six accesses per write, at most 18 per import.
+      return id.matches('[0-9a-f]{64}') &&
+        exists(inbox) && getAfter(inbox) == null &&
+        !exists(note) && getAfter(note) != null &&
+        !exists(receipt) && getAfter(receipt) != null;
+    }
+
+    function canUpdateLineNote(userId, noteId) {
+      let receipt = get(lineReceiptPath(userId, lineMessageIdFromNote(noteId)));
+      return receipt == null || receipt.data.state != 'cancelled';
+    }
+
     // ===============================================================
     // Default Deny & Collection Rules
     // ===============================================================
@@ -223,13 +252,41 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) &&
           uidUnchanged() &&
-          isValidNote(request.resource.data);
+          isValidNote(request.resource.data) &&
+          (!isLineNoteId(noteId) ||
+            (request.resource.data.tags == ['LINE'] &&
+              request.resource.data.isPinned == false &&
+              request.resource.data.isDeleted == false &&
+              request.resource.data.sortOrder is number &&
+              request.resource.data.createdAt == request.time &&
+              request.resource.data.updatedAt == request.time &&
+              isLineImport(userId, lineMessageIdFromNote(noteId))));
         allow update: if isOwner(userId) &&
           uidNotModified() &&
           isValidNote(request.resource.data) &&
-          areImmutableFieldsUnchanged(['createdAt']);
+          areImmutableFieldsUnchanged(['createdAt']) &&
+          (!isLineNoteId(noteId) || canUpdateLineNote(userId, noteId));
         allow delete: if isOwner(userId);
       }
+
+      match /lineConfig/current {
+        allow read: if isOwner(userId);
+      }
+
+      match /lineInbox/{id} {
+        allow read: if isOwner(userId);
+        allow delete: if isOwner(userId) && isLineImport(userId, id);
+      }
+
+      match /lineReceipts/{id} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          hasOnlyAllowedFields(['state', 'completedAt']) &&
+          request.resource.data.state == 'imported' &&
+          request.resource.data.completedAt == request.time &&
+          isLineImport(userId, id);
+      }
     }
+    // LINE bindings, pairing, tokens, quotas and routes are covered by default deny.
   }
 }
