@@ -85,14 +85,3 @@ export async function discardLineInbox(uid: string, ids: string[], active: () =>
   }
   return count;
 }
-
-export function lineOfficialAccountUrl(input: string | undefined): string | null {
-  if (!input) return null;
-  try {
-    const url = new URL(input);
-    if (!['https://line.me', 'https://lin.ee'].includes(url.origin) || url.username || url.password) return null;
-    return url.toString();
-  } catch {
-    return null;
-  }
-}

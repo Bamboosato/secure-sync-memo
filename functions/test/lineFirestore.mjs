@@ -3,7 +3,7 @@ import {
   constants, createDecipheriv, createHash, generateKeyPairSync, privateDecrypt, randomBytes,
 } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
-import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { deleteApp, getApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { LineInboxService } from '../lib/lineInbox.js';
 import { LinePairingService } from '../lib/linePairing.js';
@@ -14,7 +14,11 @@ import { lineInboxAad } from '../lib/lineProtocol.js';
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 assert.match(host ?? '', /^(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/, 'Run only against a local Firestore Emulator.');
 const projectId = 'demo-secure-sync-memo';
-const app = initializeApp({ projectId });
+process.env.FIREBASE_CONFIG = JSON.stringify({ projectId });
+process.env.LINE_INTEGRATION_ENABLED = 'true';
+process.env.LINE_RECEIVING_ENABLED = 'true';
+const { lineBeginPairing, linePreparePairing } = await import('../lib/index.js');
+const app = getApp();
 const db = getFirestore(app);
 const uidA = 'synthetic-owner-a';
 const uidB = 'synthetic-owner-b';
@@ -22,11 +26,9 @@ const lineA = lineBindingKey('10000', 'U' + 'a'.repeat(32));
 const lineB = lineBindingKey('10000', 'U' + 'b'.repeat(32));
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const id = (value) => lineMessageId('10000', value);
-const invited = new Set();
-const isInvited = (uid) => invited.has(uid);
 let now;
-const pairing = new LinePairingService(db, isInvited, () => now);
-const inbox = new LineInboxService(db, isInvited, 2, () => now);
+const pairing = new LinePairingService(db, () => now);
+const inbox = new LineInboxService(db, 2, () => now);
 
 function keyFixture(keyId) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -57,9 +59,6 @@ function openEnvelope(envelope, context, privateKey) {
 beforeEach(async () => {
   const reset = await fetch(`http://${host}/emulator/v1/projects/${projectId}/databases/(default)/documents`, { method: 'DELETE' });
   assert.equal(reset.ok, true);
-  invited.clear();
-  invited.add(uidA);
-  invited.add(uidB);
   now = Date.now();
   await Promise.all([uidA, uidB].map((uid) => db.doc(`users/${uid}`).set({ synthetic: true })));
 });
@@ -113,10 +112,44 @@ function pauseFirstTransaction() {
   return { delayedDb, waiting, resume };
 }
 
+test('T04/T18 Google users can link without advance registration, while other providers are rejected', async () => {
+  const newUid = 'synthetic-new-google-user';
+  await db.doc(`users/${newUid}`).set({ synthetic: true });
+  const linkToken = 'synthetic-self-service-token';
+  await pairing.rememberLinkToken(linkToken, lineA, now);
+  const request = (provider, data) => ({
+    auth: { uid: newUid, token: { firebase: { sign_in_provider: provider } } }, rawRequest: {}, data,
+  });
+  const preparation = { linkToken, keyId: keyA.keyId, consentVersion: 1, candidateKey: keyA.candidateKey };
+  await assert.rejects(lineBeginPairing.run({ data: { linkToken }, rawRequest: {} }), { code: 'unauthenticated' });
+  await assert.rejects(lineBeginPairing.run(request('password', { linkToken })), { code: 'permission-denied' });
+  assert.equal(await read(linePaths.pairingControl(newUid)), undefined);
+
+  assert.deepEqual(await lineBeginPairing.run(request('google.com', { linkToken })), { existingKeyId: null });
+  await assert.rejects(linePreparePairing.run(request('password', preparation)), { code: 'permission-denied' });
+  const { accountLinkUrl } = await linePreparePairing.run(request('google.com', preparation));
+  assert.equal(await read(linePaths.config(newUid)), undefined);
+  assert.equal(await read(linePaths.uidBinding(newUid)), undefined);
+  assert.equal(await inbox.receive(lineA, id('before-link'), now, 'Synthetic'), 'ignored');
+
+  const nonce = new URL(accountLinkUrl).searchParams.get('nonce');
+  assert.equal(await pairing.complete(lineA, 'ok', nonce), true);
+  const binding = await read(linePaths.binding(lineA));
+  const uidBinding = await read(linePaths.uidBinding(newUid));
+  assert.equal(binding.uid, newUid);
+  assert.equal(uidBinding.lineKey, lineA);
+  assert.equal(uidBinding.bindingId, binding.bindingId);
+  assert.equal((await read(linePaths.config(newUid))).status, 'linked');
+  const messageId = id('after-link');
+  assert.equal(await inbox.receive(lineA, messageId, await eventAfter(lineA), 'Synthetic'), 'received');
+  assert.ok(await read(linePaths.inbox(newUid, messageId)));
+  assert.equal(await read(linePaths.inbox(uidA, messageId)), undefined);
+});
+
 test('T04/T20 token and nonce bind one UID and LINE sender, are one-time and are persisted only as hashes', async () => {
   const token = 'synthetic-pairing-token';
   await pairing.rememberLinkToken(token, lineA, now);
-  await assert.rejects(pairing.begin('synthetic-uninvited', token), { code: 'permission-denied' });
+  await assert.rejects(pairing.begin('synthetic-without-key-setup', token), { code: 'failed-precondition' });
   await assert.rejects(pairing.begin(uidA, 'unknown-token'), { code: 'failed-precondition' });
   assert.deepEqual(await pairing.begin(uidA, token), { existingKeyId: null });
   await assert.rejects(pairing.begin(uidB, token), { code: 'failed-precondition' });
@@ -142,15 +175,15 @@ test('T04/T20 token and nonce bind one UID and LINE sender, are one-time and are
   await assert.rejects(pairing.begin(uidA, token), { code: 'failed-precondition' });
 });
 
-test('T04/T22 a failed callback or revoked invitation retires the associated preparation', async () => {
+test('T04/T22 a failed callback or removed app profile retires the associated preparation', async () => {
   const failed = await submit(uidA, lineA, keyA, 'failed-callback');
   assert.equal(await pairing.complete(lineA, 'failed', failed), false);
   assert.equal(await pairing.complete(lineA, 'ok', failed), false);
-  const revoked = await submit(uidA, lineA, keyA, 'revoked-invitation');
-  invited.delete(uidA);
-  assert.equal(await pairing.complete(lineA, 'ok', revoked), false);
-  invited.add(uidA);
-  assert.equal(await pairing.complete(lineA, 'ok', revoked), false);
+  const pending = await submit(uidA, lineA, keyA, 'removed-profile');
+  await db.doc(`users/${uidA}`).delete();
+  assert.equal(await pairing.complete(lineA, 'ok', pending), false);
+  await db.doc(`users/${uidA}`).set({ synthetic: true });
+  assert.equal(await pairing.complete(lineA, 'ok', pending), false);
   assert.equal(await read(linePaths.config(uidA)), undefined);
 });
 
@@ -204,7 +237,7 @@ test('T22 unlink invalidates an in-flight begin, older unclaimed tokens, and del
   const token = 'initial-token';
   await pairing.rememberLinkToken(token, lineA, now);
   const fence = pauseFirstTransaction();
-  const delayedPairing = new LinePairingService(fence.delayedDb, isInvited, () => now);
+  const delayedPairing = new LinePairingService(fence.delayedDb, () => now);
   const begun = assert.rejects(delayedPairing.begin(uidA, token), { code: 'failed-precondition' });
   await fence.waiting;
   try {
@@ -303,22 +336,18 @@ test('T18 rate limits link issuance per sender in a ten-minute window', async ()
   assert.equal(await pairing.reserveLinkAttempt(lineA, 3), true);
 });
 
-test('T14/T21 ignores wrong, uninvited or outdated deliveries and rechecks binding after encryption', async () => {
+test('T14/T21 ignores unlinked or outdated deliveries and rechecks binding after encryption', async () => {
   const eventTime = await link(uidA, lineA, keyA, 'initial-binding');
   const stale = id('stale');
   assert.equal(await inbox.receive(lineA, stale, eventTime - 1, 'Synthetic'), 'ignored');
   assert.equal(await inbox.receive(lineA, stale, Number.NaN, 'Synthetic'), 'ignored');
   assert.equal(await inbox.receive(lineB, stale, eventTime, 'Synthetic'), 'ignored');
-  invited.delete(uidA);
-  assert.equal(await inbox.receive(lineA, stale, eventTime, 'Synthetic'), 'ignored');
-  invited.add(uidA);
   const persisted = id('persisted');
   assert.equal(await inbox.receive(lineA, persisted, eventTime, 'Synthetic'), 'received');
   const fence = pauseFirstTransaction();
-  const pending = new LineInboxService(fence.delayedDb, isInvited, 100).receive(lineA, stale, eventTime, 'Synthetic');
+  const pending = new LineInboxService(fence.delayedDb, 100).receive(lineA, stale, eventTime, 'Synthetic');
   await fence.waiting;
   try {
-    invited.delete(uidA);
     await pairing.unlink(uidA);
   } finally {
     fence.resume();
@@ -415,12 +444,10 @@ test('T14 discards only confirmed owner entries and keeps a redelivery-suppressi
   await assert.rejects(inbox.discard(uidA, { ids: [messageId] }), { code: 'invalid-argument' });
   assert.deepEqual(await inbox.discard(uidB, { confirmed: true, ids: [messageId] }), { discarded: 0 });
   assert.ok(await read(linePaths.inbox(uidA, messageId)));
-  invited.delete(uidA);
   await pairing.unlink(uidA);
   assert.deepEqual(await inbox.discard(uidA, { confirmed: true, ids: [messageId, messageId] }), { discarded: 1 });
   assert.equal((await read(linePaths.route(messageId))).state, 'discarded');
   assert.equal(await read(linePaths.inbox(uidA, messageId)), undefined);
-  invited.add(uidA);
   now = Date.now() + 1000;
   const newTime = await link(uidA, lineA, keyA, 'discard-relink');
   assert.equal(await inbox.receive(lineA, messageId, newTime, 'Synthetic'), 'ignored');

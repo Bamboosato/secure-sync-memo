@@ -22,14 +22,13 @@ export function isLineEventTimestamp(value: unknown): value is number {
 export class LineInboxService {
   constructor(
     private readonly db: Firestore,
-    private readonly isAllowed: (uid: string) => boolean,
     private readonly dailyLimit: number,
     private readonly clock = Date.now,
   ) {}
 
   private linkedAccount(lineKey: string, eventTime: number, forward: LineBinding<Timestamp> | undefined,
     reverse: LineUidBinding<Timestamp> | undefined, config: LineConfig<Timestamp> | undefined): LinkedAccount | undefined {
-    if (forward?.status !== 'linked' || !this.isAllowed(forward.uid) || !forward.linkedAt ||
+    if (forward?.status !== 'linked' || !forward.linkedAt ||
         eventTime <= forward.linkedAt.toMillis() || reverse?.status !== 'linked' ||
         reverse.lineKey !== lineKey || reverse.bindingId !== forward.bindingId ||
         reverse.keyId !== forward.keyId || !reverse.linkedAt?.isEqual(forward.linkedAt) ||
@@ -43,7 +42,7 @@ export class LineInboxService {
     if (!text.trim() || !isLineEventTimestamp(eventTime)) return 'ignored';
     const forwardRef = this.db.doc(linePaths.binding(lineKey));
     const forward = data<LineBinding<Timestamp>>(await forwardRef.get());
-    if (forward?.status !== 'linked' || !this.isAllowed(forward.uid)) return 'ignored';
+    if (forward?.status !== 'linked') return 'ignored';
     const { uid } = forward;
     const reverseRef = this.db.doc(linePaths.uidBinding(uid));
     const configRef = this.db.doc(linePaths.config(uid));

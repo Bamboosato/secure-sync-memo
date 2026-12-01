@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { useLineInboxImport } from '../hooks/useLineInboxImport';
 import {
-  discardLineInbox, lineOfficialAccountUrl, prepareLineLink, unlinkLine, type LineLaunch,
+  discardLineInbox, prepareLineLink, unlinkLine, type LineLaunch,
 } from '../lib/lineLink';
 
 interface Props {
@@ -13,8 +13,6 @@ interface Props {
   onClearLaunch?: () => void;
   isSessionCurrent?: () => boolean;
 }
-
-const officialAccountUrl = lineOfficialAccountUrl(import.meta.env.VITE_LINE_OFFICIAL_ACCOUNT_URL);
 
 const statusLabel = {
   loading: '連携状態を確認中',
@@ -69,7 +67,7 @@ export function LineIntegrationSettings({
         onClearLaunch?.();
         window.location.assign(redirect);
       }
-    }, '連携を続けられませんでした。期限切れや鍵の状態を確認するため、LINEで「連携開始」からやり直してください。');
+    }, '連携を続けられませんでした。期限切れの場合は新しい連携リンクを開いてください。');
   }
 
   function confirm() {
@@ -107,7 +105,7 @@ export function LineIntegrationSettings({
                 '一部の取り込みまたは取消の同期を完了できません。通信と鍵の状態を確認し、アプリを開き直してください。'}
             </p>
           )}
-          {awaitingConsent ? (
+          {awaitingConsent && (
             <>
               <ul className="line-consent">
                 <li>LINE側の管理者・受信サーバーは送信内容を平文で扱えます。</li>
@@ -126,17 +124,8 @@ export function LineIntegrationSettings({
                 <button type="button" className="btn btn-secondary" disabled={busy} onClick={onClearLaunch}>キャンセル</button>
               </div>
             </>
-          ) : (
-            (status === 'unset' || status === 'unlinked') && (
-              <p className="hint">
-                {launch && !launch.token && '連携リンクが無効です。'}
-                {officialAccountUrl ? (
-                  <a href={officialAccountUrl} target="_blank" rel="noopener noreferrer">LINE公式アカウント</a>
-                ) : '案内されたLINE公式アカウント'}
-                とのトークで「連携開始」と送信し、返信のリンクを開いてください。
-              </p>
-            )
           )}
+          {launch && !launch.token && <p className="hint" role="status">連携リンクが無効です。</p>}
         </>
       )}
       {!confirmation && (

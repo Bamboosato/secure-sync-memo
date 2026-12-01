@@ -46,13 +46,13 @@ flowchart TD
 id = SHA-256(UTF-8(JSON.stringify([channelId, message.id]))) の小文字hex。noteId = line_ + id。イベントIDではなくメッセージIDを採用し取消と再配信を同一キーで扱う。receiptは本文を含めず、初期は期限なしで保持（削除済みメモの再生成防止）。Inboxは取込成功・取消・明示破棄まで保持し自動TTLは設定しない。暗号文・鍵文字列は不要なインデックスを除外する。
 
 ## 4. 鍵と紐付け（LINE公式アカウント連携API）
-- lineKey = SHA-256(JSON.stringify([channelId,lineUserId])) のhex。bindingIdは連携ごとの乱数ID。正逆インデックスを同一トランザクションで管理し、双方の一意性を保証する。初期はサーバー設定の許可UIDのみ利用可。一般公開しない。
+- lineKey = SHA-256(JSON.stringify([channelId,lineUserId])) のhex。bindingIdは連携ごとの乱数ID。正逆インデックスを同一トランザクションで管理し、双方の一意性を保証する。公式アカウントと開始手順は管理者から個別に案内する。
 - 公式アカウントに「連携開始」と送信すると、署名検証済み1対1イベントのuserIdに対してLINEの link token 発行APIを呼び、固定のアプリHTTPS URLへ誘導する。トークンは短命・一回限りとして扱い、ログ・分析・永続キャッシュに残さない。URLは外部リダイレクトを許さない。既存PWAのService Workerで連携URLをキャッシュしない。
-- アプリ側でFirebase認証、許可UID、ロック解除を要求し、連携対象の確認と明示同意を得る。RSA-OAEP 2048bit/SHA-256鍵をブラウザで生成し、SPKI公開鍵と既存DEKで暗号化したPKCS8秘密鍵を認証済みAPIへ渡す。既存鍵は再利用し、未取り込みデータがある鍵を上書きしない。候補鍵はnonce単位のpairingにのみ保存し、有効configに書き込まない。
+- 連携準備APIはFirebaseの認証情報でGoogleログインを確認する。アプリ側はロック解除と明示同意を求める。RSA-OAEP 2048bit/SHA-256鍵をブラウザで生成し、SPKI公開鍵と既存DEKで暗号化したPKCS8秘密鍵を認証済みAPIへ渡す。既存鍵は再利用し、未取り込みデータがある鍵を上書きしない。候補鍵はnonce単位のpairingにのみ保存し、有効configに書き込まない。
 - サーバーは暗号学的乱数256bitのnonceを生成し、ハッシュ、UID、keyId、期限（初期10分）、未使用状態を保存する。LINEの accountLink URLへ linkToken と nonce を渡す。link token発行時にそのハッシュ・lineKey・発行時刻を短命のサーバー専用レコードに保持し、準備時に照合する。生トークンは保存しない。pairingのlineKeyは必須とし、accountLinkのsource.userIdと照合する。nonceを認証情報やUIDそのものにしない。
 - 認証済み連携準備開始時にlinePairingControlの世代を取得し、候補鍵生成等の前に固定する。pairing保存のトランザクションで世代の一致を検証し記録する。解除は同じcontrolを読み世代を増加させる。古い処理はトランザクション再試行でも世代を取り直さない。accountLink確定時もcontrolとpairingの世代一致を検証する。解除後の新規明示開始のみ新世代を取得できる。
 - LINE ID側の世代は正引きbindingの `bindingId`（初回連携前は `null`）とし、準備開始時にUID側の世代とともに固定する。解除後も正引きに直前の `bindingId` を保持するため、途中で連携・解除が成立したLINE IDに対する旧世代の準備は、開始元UIDを問わず候補鍵登録時とaccountLink確定時に拒否できる。
-- accountLinkイベントの成功結果、nonce、期限、未使用、許可UIDを検証。正逆bindingとconfigをトランザクションで確認し、双方が未連携の場合のみ確定、nonce消費。config・正逆binding・nonceを同一commitで更新し、linkedAtはサーバー確定時刻とする。既存configのkeyIdが候補と異なる場合は拒否し再開始を案内する。競合で敗れた候補・期限切れ候補は破棄し（期限切れ文書はTTLで後日削除、認可は期限の直接判定）、有効鍵は変更しない。既存の異なる紐付けは拒否し、同一イベント再配信は冪等。失敗イベントでは連携しない。未確定の鍵設定を有効化しない。設定画面は状態購読で結果を表示。
+- accountLinkイベントの成功結果、nonce、期限、未使用、認証済みUIDの連携準備を検証。正逆bindingとconfigをトランザクションで確認し、双方が未連携の場合のみ確定、nonce消費。config・正逆binding・nonceを同一commitで更新し、linkedAtはサーバー確定時刻とする。既存configのkeyIdが候補と異なる場合は拒否し再開始を案内する。競合で敗れた候補・期限切れ候補は破棄し（期限切れ文書はTTLで後日削除、認可は期限の直接判定）、有効鍵は変更しない。既存の異なる紐付けは拒否し、同一イベント再配信は冪等。失敗イベントでは連携しない。未確定の鍵設定を有効化しない。設定画面は状態購読で結果を表示。
 - 解除はFirebase本人認証のみ（DEK不要）のAPIで正逆bindingとconfig.statusを同時無効化。同一commitでpairingGenerationを増加し未確定pairingを論理的に無効化し、遅延accountLinkによる再有効化を防止する。既存鍵・Inbox・receiptは維持し、残Inboxの自動取込を継続する。再連携は公式フローを再実行し新bindingIdを発行。旧メッセージはroute記録およびlinkedAtによる発生日時判定で新UIDへ配送しない。鍵削除・ローテーションは対象外。
 - 復号不能時は既存リカバリーキーでDEK復旧を案内し、Inboxを勝手に削除しない。link tokenは10分・一回限り、nonceは10〜255文字（256bit乱数のBase64urlを採用）は2026-12-01の公式資料と整合。友だち追加が連携前提であり、期限切れ・使用済みtokenではWebhookが届かないため画面で期限切れ再開始を案内する。LINE連携完了時は解除方法を通知する。
 
@@ -61,7 +61,7 @@ id = SHA-256(UTF-8(JSON.stringify([channelId, message.id]))) の小文字hex。n
 
 ## 5. Webhook処理（LINE-03/04/08/09/12）
 - POSTのみ。rawBodyに対するHMAC-SHA256をチャネルシークレットで計算し、X-Line-Signatureを定数時間比較。JSONパース前に検証。不正署名は拒否。空eventsの検証要求は成功応答。
-- 各イベントを独立処理。source.type=user、message.type=textを条件とし、lineKeyから有効なbindingと逆引きを解決し、許可UIDを確認する。未連携時は連携開始コマンドのみ処理。その他の未連携イベントは書込なしで拒否する。連携開始は送信元ごとに10分間3回を初期上限とし、短命カウンタで制御する。上限値は運用設定とする。accountLinkイベントは別処理。空白だけ・対象外形式は保存しない。本文やIDトークン、コードをログに出さない。
+- 各イベントを独立処理。source.type=user、message.type=textを条件とし、lineKeyから有効な正逆bindingとconfigの一致を確認する。未連携時は連携開始コマンドのみ処理。その他の未連携イベントは書込なしで拒否する。連携開始は送信元ごとに10分間3回を初期上限とし、短命カウンタで制御する。上限値は運用設定とする。accountLinkイベントは別処理。空白だけ・対象外形式は保存しない。本文やIDトークン、コードをログに出さない。
 - メッセージ全体をUTF-8で暗号化。ランダムAES-256鍵、12byte IV、AES-GCM 128bit tag、RSA-OAEP SHA-256でAES鍵をラップ。Base64標準形式。AADはUTF-8 JSON配列 [1,uid,id,keyId]（両側で同一シリアライズ）。ciphertextは暗号文とtagを連結。version=1。
 - イベントtimestampがlinkedAt以下、欠落または不正なら拒否する（同一ミリ秒も安全側で拒否）。トランザクションで正逆bindingのUID・bindingId・keyId・有効性とtimestamp > linkedAtを再確認し、route/receipt/Inboxの存在を確認。routeが既存なら新UIDへの配送を含め再作成しない。未存在時のみUID別日次カウンタ（初期100件/JST日、Asia/Tokyoの受信処理日で算出）を確認し、Inbox・route・カウンタ更新を原子的に確定。上限超過は拒否をrouteに記録し、保存されない旨を返信する。暗号化はトランザクション外で行う。永続化後に受信返信を試行し、失敗は保存に影響させない。
 - 複数イベント中に一時障害があれば非2xxで再配信を促す。再配信をLINE側で有効化。永続化済みイベントは冪等処理。同じ送信元・元の連携世代で受信済みの場合は可能な範囲で受信済み返信を試みる。返信トークン失効・再利用失敗は許容。返信はベストエフォート。
@@ -93,8 +93,8 @@ exists/getとgetAfterによる事前・事後検証を用いる。不存在判�
 既存SettingsDialogに「LINE連携」セクションを追加。スマホでは縦配置、既存ダイアログの操作規則を踏襲。
 | 状態 | 表示・操作 |
 |---|---|
-| 未設定 | 連携開始、公式アカウント追加案内、平文タイトル注意、管理者・Webhookの平文アクセス可能性への同意 |
-| 連携待ち | 共通公式アカウントの案内、LINEで連携開始、公式連携画面への誘導、期限切れ時の再開始 |
+| 未設定 | 状態を表示。公式アカウントと開始手順は管理者が個別に案内 |
+| 連携待ち | 平文タイトルと管理者・Webhookの平文アクセスの注意、明示同意、公式連携画面への誘導、期限切れ時のエラー |
 | 連携済み | 連携状態、未取込件数、最終取込結果、解除 |
 | 解除済み | 新規受信停止、残Inbox件数、再連携、未取込分破棄（確認） |
 | 障害 | 一般化したエラーと対処案。本文・鍵を表示しない |
@@ -128,7 +128,7 @@ LINE由来のメモは外部画像等を自動取得しない。既存MarkdownPr
 | T15 | 未連携・既存PWA・オフライン・検索・編集 | 回帰なし |
 | T16 | 2利用者の同時受信・別鍵・別UID | 各自のInboxとメモにのみ保存、相互復号不可 |
 | T17 | 同一LINE ID/UIDの競合・解除後再連携 | 一対一維持、旧イベントの新UID配送なし |
-| T18 | 未招待UID・日次上限・再配信 | 連携拒否、上限超過保存なし、重複カウントなし |
+| T18 | Googleログイン・日次上限・再配信 | UIDの事前登録なしで連携、未認証・Google以外のログインでの準備拒否、上限超過保存なし、重複カウントなし |
 | T19 | 解除後の取消・取消先着 | 元UIDのみ処理、別UIDへの配送なし、取消通知 |
 | T20 | 連携URL・ログ・キャッシュ | トークンやnonce、本文を永続ログ・キャッシュに残さない。チャネルアクセストークン・シークレットがクライアント/Gitにない |
 | T21 | 未処理旧イベントの再連携後到着、日時境界、解除競合 | 新UIDへ配送なし、同一ミリ秒・不正日時拒否 |
@@ -198,18 +198,18 @@ npm run build
 
 1. 承認済みの検証用FirebaseプロジェクトとLINE公式アカウントで実施する。Functionsは第2世代・Node.js 22・東京（`asia-northeast1`）。デプロイ前にFirestoreの配置、Blaze、予算通知を確認する。予算通知は強制停止ではない。[Firebaseのランタイム](https://firebase.google.com/docs/functions/manage-functions?gen=2nd)・[リージョン](https://firebase.google.com/docs/functions/locations)
 2. LINE Developers ConsoleでMessaging APIを準備する。チャネルシークレットとアクセストークンは検証用プロジェクトのSecret Managerに `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` として登録する。参照するFunctionsは `lineWebhook` のみ。秘密値はコンソールまたはCLIの対話入力で扱う。[Firebaseのシークレット設定](https://firebase.google.com/docs/functions/config-env#secret-manager)
-3. `functions/.env.<検証プロジェクトID>` に `LINE_CHANNEL_ID`（Messaging APIの数値ID）、`LINE_APP_ORIGIN`（検証用アプリのHTTPSオリジン）、`LINE_ALLOWED_UIDS`（招待済みFirebase UIDのカンマ区切り）を設定する。`LINE_DAILY_LIMIT` は100件/JST日/UID、`LINE_LINK_LIMIT` は3回/10分/送信元が既定。設定ファイルはローカルで管理する。
+3. `functions/.env.<検証プロジェクトID>` に `LINE_CHANNEL_ID`（Messaging APIの数値ID）、`LINE_APP_ORIGIN`（検証用アプリのHTTPSオリジン）を設定する。`LINE_DAILY_LIMIT` は100件/JST日/UID、`LINE_LINK_LIMIT` は3回/10分/送信元が既定。設定ファイルはローカルで管理する。以前の `LINE_ALLOWED_UIDS` は削除できる。
 4. `LINE_INTEGRATION_ENABLED` と `LINE_RECEIVING_ENABLED` の既定値はともに `false`。検証用プロジェクトを明示し、ビルド後に `firebase deploy --project <検証プロジェクトID> --only "firestore:rules,firestore:indexes,functions:line-integration"` を実行する。PR-3の画面を含む検証環境で、両フラグを有効にする。必要な場合は期限切れ文書の掃除に限り `linePairing`、`lineLinkTokens`、`lineLinkThrottle` の `expiresAt` にTTLを設定する。
 5. LINE Developers Consoleへ `lineWebhook` の直接HTTPS URLを登録し、署名検証、Webhookの利用と再配信を確認する。公式アカウントの自動応答との競合を確認する。招待した検証用アカウントで、連携開始、認証・解除・同意、公式連携、送信、取り込み、編集後の送信取消、別UIDへの分離を順に確認する。[アカウント連携](https://developers.line.biz/en/docs/messaging-api/linking-accounts/)・[署名検証](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/)・[受信と再配信](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)
 6. 新規受信を止める場合は `LINE_RECEIVING_ENABLED=false` にする。連携開始・確定と新規受信を停止し、既存メモ、残Inbox、取消、解除は維持する。
 
-検証用アプリのビルドに `VITE_LINE_INTEGRATION_ENABLED=true` を設定する。公式アカウントへの案内リンクを表示する場合は `VITE_LINE_OFFICIAL_ACCOUNT_URL` に `https://line.me` または `https://lin.ee` のアカウントURLを設定する。Firebase用の秘密値や許可UIDはブラウザのビルド変数に置かない。ローカルでAuth・Firestore・Functions Emulatorに接続する場合は、Viteの開発モードで `demo-` から始まるプロジェクトIDと `VITE_FIREBASE_USE_EMULATORS=true` を使う。
+検証用アプリのビルドに `VITE_LINE_INTEGRATION_ENABLED=true` を設定する。公式アカウントへのリンクと連携開始手順は管理者が個別に渡す。以前の `VITE_LINE_OFFICIAL_ACCOUNT_URL` は削除できる。Firebase用の秘密値はブラウザのビルド変数に置かない。ローカルでAuth・Firestore・Functions Emulatorに接続する場合は、Viteの開発モードで `demo-` から始まるプロジェクトIDと `VITE_FIREBASE_USE_EMULATORS=true` を使う。
 
 2026-12-01に公式仕様を照合。link tokenは10分・一回限り。返信トークンは一回限りで、通常は受信から1分以内に使用する。再配信の順序と到達は保証されず、返信の失敗は保存に影響させない。LINEのAPIレート制限で429が返る場合があり、返信と連携開始にはそれぞれ失敗時の扱いを設ける。利用目的、平文にアクセスできる範囲、編集後・ゴミ箱内も含む送信取消時の完全削除、解除方法を事前に明示し、各利用者の同意を得る。[Messaging APIリファレンス](https://developers.line.biz/en/reference/messaging-api/)・[LINE Developers Agreement](https://terms2.line.me/LINE_Developers_Agreement?lang=en)
 
 ### PR-3で呼び出すAPIとT24
 
-- `lineBeginPairing({ linkToken })` は認証・招待済みUIDに対して世代を固定し、`{ existingKeyId }` を返す。クライアントはロック解除を確認し、同意後に既存鍵を開くか候補鍵を生成する。DEKはブラウザ内で扱う。
+- `lineBeginPairing({ linkToken })` はGoogleログイン済みUIDに対して世代を固定し、`{ existingKeyId }` を返す。クライアントはロック解除を確認し、同意後に既存鍵を開くか候補鍵を生成する。DEKはブラウザ内で扱う。
 - `linePreparePairing({ linkToken, consentVersion: 1, keyId, candidateKey? })` は `{ accountLinkUrl }` を返す。新規鍵のみ `candidateKey` に `publicKeySpki`、`privateKeyIv`、`privateKeyCiphertext` を指定する。同じリンクの再送が必要になった場合はLINEからやり直す。アプリは `lineConfig/current` で連携確定を確認する。
 - `lineUnlink({})` は本人認証で解除する。`lineDiscardInbox({ confirmed: true, ids })` は事前確認した本人の未取込分を1回につき最大100件処理し、`{ discarded }` を返す。他UIDのIDには作用しない。
 - `/line-link#lineLinkToken=…` のフラグメントに短命tokenを渡す。Hostingのルートは `no-store` と `no-referrer`。PR-3ではフラグメントを取り込んだ直後に履歴から除き、メモリだけで扱う。トークン・nonce・本文をログ・分析・永続キャッシュへ渡さない。公式accountLinkへの遷移だけがLINE側URLのクエリを使う。
