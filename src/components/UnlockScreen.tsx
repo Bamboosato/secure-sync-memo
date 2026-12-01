@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, type ReactNode, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Loader2, LockOpen, LogOut, RotateCcw } from 'lucide-react';
 import { MIN_PASSPHRASE_LENGTH } from '../lib/crypto';
 import {
@@ -18,6 +18,8 @@ interface UnlockScreenProps {
   keyDoc: UserKeyDocument;
   onUnlock: (dek: CryptoKey, options: UnlockResultOptions) => void;
   onSignOut: () => void;
+  lineSettings?: ReactNode;
+  lineLinkPending?: boolean;
 }
 
 export function UnlockScreen({
@@ -26,6 +28,8 @@ export function UnlockScreen({
   keyDoc,
   onUnlock,
   onSignOut,
+  lineSettings,
+  lineLinkPending,
 }: UnlockScreenProps) {
   const [mode, setMode] = useState<'passphrase' | 'recovery'>('passphrase');
   const [passphrase, setPassphrase] = useState('');
@@ -323,6 +327,8 @@ export function UnlockScreen({
           </form>
         )}
 
+        {lineLinkPending && <p className="hint">LINE連携を続けるにはロックを解除してください。</p>}
+        {lineSettings}
         <button
           type="button"
           className="btn btn-secondary"

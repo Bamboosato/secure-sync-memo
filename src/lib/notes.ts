@@ -71,7 +71,7 @@ function mapNoteDoc(snapshot: QueryDocumentSnapshot): NoteListItem {
 
 export function subscribeToNotes(
   uid: string,
-  onData: (notes: NoteListItem[]) => void,
+  onData: (notes: NoteListItem[], fromCache: boolean) => void,
   onError: (error: Error) => void,
 ): Unsubscribe {
   const notesQuery = query(
@@ -83,7 +83,7 @@ export function subscribeToNotes(
     notesQuery,
     { includeMetadataChanges: true },
     (snapshot) => {
-      onData(snapshot.docs.map(mapNoteDoc));
+      onData(snapshot.docs.map(mapNoteDoc), snapshot.metadata.fromCache);
     },
     (error) => {
       onError(error);
@@ -132,6 +132,7 @@ export async function saveNote(
   uid: string,
   params: SaveNoteParams,
   dek: CryptoKey,
+  canCommit: () => boolean = () => true,
 ): Promise<string> {
   const notesCollection = collection(db, 'users', uid, 'notes');
   const noteRef = params.id ? doc(notesCollection, params.id) : doc(notesCollection);
@@ -149,6 +150,7 @@ export async function saveNote(
     title: normalizedTitle,
     tags: normalizedTags,
   }, dek);
+  if (!canCommit()) throw new Error('The note is no longer available for saving.');
   await setDoc(noteRef, note);
 
   return noteRef.id;

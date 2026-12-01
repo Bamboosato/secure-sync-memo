@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:rules": "firebase emulators:exec --project demo-secure-sync-memo --only firestore \"node --test tests/firestore.rules.mjs\"",
     "test:line-backend": "firebase emulators:exec --project demo-secure-sync-memo --only firestore \"npm --prefix functions run test:firestore\"",
+    "test:line-client": "firebase emulators:exec --project demo-secure-sync-memo --only firestore \"node node_modules/vitest/vitest.mjs run src/lib/lineInbox.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -225,6 +225,61 @@ dialog[open] {
   border-top: 1px solid var(--border-color);
 }
 
+.line-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.line-settings h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.line-settings p,
+.line-consent {
+  margin: 0;
+}
+
+.line-settings-status {
+  font-weight: 600;
+}
+
+.line-consent {
+  padding-inline-start: 1.25rem;
+}
+
+.line-consent-check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.75rem;
+}
+
+.line-settings-actions,
+.line-settings-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.line-settings-actions .btn {
+  min-height: 2.75rem;
+  white-space: normal;
+}
+
+@media (min-width: 600px) {
+  .line-settings-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+
 /* Form Validation (:user-invalid + fallback) */
 .field {
   display: flex;
