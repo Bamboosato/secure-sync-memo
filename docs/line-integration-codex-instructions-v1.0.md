@@ -1,5 +1,7 @@
 # Secure Sync Memo — LINE連携 Codex実装指示書 v1.0
 
+> LINE連携をPR-1〜PR-3で実装したときの指示書です。本人による連携への変更、連携フレーズの管理、現行の導入手順は [追加要件定義書](./line-integration-requirements-v0.4.md) と [詳細設計書](./line-integration-detailed-design-v0.4.md) を参照してください。
+
 2026-12-01 / 対象: https://github.com/Bamboosato/secure-sync-memo
 
 ## 1. 目的・入力文書

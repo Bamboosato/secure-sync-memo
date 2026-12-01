@@ -30,7 +30,9 @@ describe('LINE settings', () => {
   });
 
   it('shows consent for a link and keeps unlink available to linked users', () => {
-    expect(renderSettings('unset', { token: 'fixture' })).toContain('LINEの確認画面へ');
+    const consent = renderSettings('unset', { token: 'fixture' });
+    expect(consent).toContain('LINEの確認画面へ');
+    expect(consent).toContain('機密情報を含めないでください');
     expect(renderSettings('unset', { token: null })).toContain('連携リンクが無効です');
     expect(renderSettings('linked')).toContain('LINE連携を解除');
   });
