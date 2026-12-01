@@ -17,6 +17,8 @@ import {
 } from 'firebase/firestore';
 import { decryptText, encryptText } from './crypto';
 import { db } from './firebase';
+import { isLineNoteId } from '../../functions/lineData.ts';
+import type { LineMemo } from './lineMessage';
 
 export interface EncryptedNoteDoc {
   title: string;
@@ -142,23 +144,39 @@ export async function saveNote(
     ),
   ).slice(0, 20);
 
-  const payload: DecryptedNotePayload = { body: params.body };
-  const { iv, ciphertext } = await encryptText(JSON.stringify(payload), dek);
-
-  await setDoc(noteRef, {
+  const note = await createEncryptedNoteDoc({
+    ...params,
     title: normalizedTitle,
     tags: normalizedTags,
+  }, dek);
+  await setDoc(noteRef, note);
+
+  return noteRef.id;
+}
+
+export function createLineNoteDoc(memo: LineMemo, sortOrder: number, dek: CryptoKey) {
+  return createEncryptedNoteDoc({ ...memo, tags: ['LINE'], isPinned: false, sortOrder }, dek);
+}
+
+async function createEncryptedNoteDoc(
+  { title, tags, body, isPinned, sortOrder, existingCreatedAt }: Omit<SaveNoteParams, 'id'>,
+  dek: CryptoKey,
+) {
+  const payload: DecryptedNotePayload = { body };
+  const { iv, ciphertext } = await encryptText(JSON.stringify(payload), dek);
+
+  return {
+    title,
+    tags,
     iv,
     ciphertext,
     encVersion: 1,
-    createdAt: params.existingCreatedAt ?? serverTimestamp(),
+    createdAt: existingCreatedAt ?? serverTimestamp(),
     updatedAt: serverTimestamp(),
     isDeleted: false,
-    isPinned: Boolean(params.isPinned),
-    sortOrder: params.sortOrder,
-  });
-
-  return noteRef.id;
+    isPinned: Boolean(isPinned),
+    sortOrder,
+  };
 }
 
 export async function updateNotePinState(
@@ -190,16 +208,24 @@ export async function updateNoteSortOrders(
   }
 
   const CHUNK_SIZE = 450;
-  for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
-    const chunk = updates.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-    for (const item of chunk) {
-      batch.update(doc(db, 'users', uid, 'notes', item.id), {
-        sortOrder: item.sortOrder,
-      });
+  // Each LINE note update reads its receipt. Rules allow 20 document accesses per batch.
+  const LINE_UPDATE_LIMIT = 20;
+  let batch = writeBatch(db);
+  let size = 0;
+  let lineUpdates = 0;
+  for (const item of updates) {
+    const lineNote = isLineNoteId(item.id);
+    if (size === CHUNK_SIZE || (lineNote && lineUpdates === LINE_UPDATE_LIMIT)) {
+      await batch.commit();
+      batch = writeBatch(db);
+      size = 0;
+      lineUpdates = 0;
     }
-    await batch.commit();
+    batch.update(doc(db, 'users', uid, 'notes', item.id), { sortOrder: item.sortOrder });
+    size += 1;
+    if (lineNote) lineUpdates += 1;
   }
+  await batch.commit();
 }
 
 export async function softDeleteNote(uid: string, noteId: string): Promise<void> {

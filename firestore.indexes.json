@@ -1,4 +1,14 @@
 {
   "indexes": [],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "lineInbox", "fieldPath": "wrappedKey", "indexes": [] },
+    { "collectionGroup": "lineInbox", "fieldPath": "iv", "indexes": [] },
+    { "collectionGroup": "lineInbox", "fieldPath": "ciphertext", "indexes": [] },
+    { "collectionGroup": "lineConfig", "fieldPath": "publicKeySpki", "indexes": [] },
+    { "collectionGroup": "lineConfig", "fieldPath": "privateKeyIv", "indexes": [] },
+    { "collectionGroup": "lineConfig", "fieldPath": "privateKeyCiphertext", "indexes": [] },
+    { "collectionGroup": "linePairing", "fieldPath": "candidatePublicKeySpki", "indexes": [] },
+    { "collectionGroup": "linePairing", "fieldPath": "candidatePrivateKeyIv", "indexes": [] },
+    { "collectionGroup": "linePairing", "fieldPath": "candidatePrivateKeyCiphertext", "indexes": [] }
+  ]
 }
