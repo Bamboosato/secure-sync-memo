@@ -71,7 +71,7 @@ function mapNoteDoc(snapshot: QueryDocumentSnapshot): NoteListItem {
 
 export function subscribeToNotes(
   uid: string,
-  onData: (notes: NoteListItem[]) => void,
+  onData: (notes: NoteListItem[], fromCache: boolean) => void,
   onError: (error: Error) => void,
 ): Unsubscribe {
   const notesQuery = query(
@@ -83,7 +83,7 @@ export function subscribeToNotes(
     notesQuery,
     { includeMetadataChanges: true },
     (snapshot) => {
-      onData(snapshot.docs.map(mapNoteDoc));
+      onData(snapshot.docs.map(mapNoteDoc), snapshot.metadata.fromCache);
     },
     (error) => {
       onError(error);

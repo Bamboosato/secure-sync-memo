@@ -6,12 +6,12 @@ import {
   createLineEntryImporter, fetchLineInbox, subscribeLineCancellations, subscribeLineConfig, subscribeLineInbox,
 } from '../lib/lineInbox';
 import { startLineImportQueue, type LineImportReport } from '../lib/lineImportQueue';
-import { computeTopSortOrder, type OrderableNote } from '../lib/noteOrdering';
+import type { NoteListItem } from '../lib/notes';
 
 interface Options {
   uid: string | null;
   dek: CryptoKey | null;
-  getNotes: () => readonly (OrderableNote & { isDeleted: boolean })[];
+  getNotes: () => readonly NoteListItem[] | null;
   onImported: (count: number) => void;
   onCancelled: (ids: string[], notify: boolean) => void;
 }
@@ -28,7 +28,7 @@ export function useLineInboxImport({ uid, dek, getNotes, onImported, onCancelled
     session: object; report: LineImportReport; lastCount: number;
   }>();
   const [receiptError, setReceiptError] = useState<object>();
-  const stopQueue = useRef<(() => void) | null>(null);
+  const queueControl = useRef<{ stop: () => void; notesChanged: () => void } | null>(null);
   const stopReceipts = useRef<(() => void) | null>(null);
   const serial = useRef<Promise<void>>(Promise.resolve());
   const knownReceiptUid = useRef<string | null>(null);
@@ -57,9 +57,10 @@ export function useLineInboxImport({ uid, dek, getNotes, onImported, onCancelled
   }, [uid]);
 
   const stop = useCallback(() => {
-    stopQueue.current?.();
+    queueControl.current?.stop();
     stopReceipts.current?.();
   }, []);
+  const notesChanged = useCallback(() => queueControl.current?.notesChanged(), []);
 
   useEffect(() => {
     if (!uid || !dek || !status || keyId === undefined || iv === undefined || ciphertext === undefined ||
@@ -67,7 +68,6 @@ export function useLineInboxImport({ uid, dek, getNotes, onImported, onCancelled
     const importer = createLineEntryImporter(db, uid, dek, {
       keyId, privateKeyIv: iv, privateKeyCiphertext: ciphertext,
     });
-    let lastSortOrder: number | undefined;
     const isOwner = () => auth.currentUser?.uid === uid;
     function update(report: LineImportReport) {
       if (!isOwner()) return;
@@ -80,16 +80,8 @@ export function useLineInboxImport({ uid, dek, getNotes, onImported, onCancelled
       linked: status === 'linked',
       fetch: () => fetchLineInbox(db, uid),
       subscribe: (accept, failed) => subscribeLineInbox(db, uid, accept, failed),
-      importEntry: async (entry, isActive) => {
-        const unpinned: OrderableNote[] = getNotes().filter((note) => !note.isPinned && !note.isDeleted);
-        if (lastSortOrder !== undefined) {
-          unpinned.push({ id: '', isPinned: false, sortOrder: lastSortOrder, updatedAt: null });
-        }
-        const sortOrder = computeTopSortOrder(unpinned);
-        const result = await importer(entry, sortOrder, isActive);
-        if (result === 'imported') lastSortOrder = sortOrder;
-        return result;
-      },
+      getNotes,
+      importEntry: importer,
       publish: (report) => update(report),
       imported: (count) => {
         if (!isOwner()) return;
@@ -111,12 +103,12 @@ export function useLineInboxImport({ uid, dek, getNotes, onImported, onCancelled
     window.addEventListener('online', queue.refresh);
     document.addEventListener('visibilitychange', refreshVisible);
     const stopThisQueue = () => {
-      if (stopQueue.current === stopThisQueue) stopQueue.current = null;
+      if (queueControl.current?.stop === stopThisQueue) queueControl.current = null;
       queue.stop();
       window.removeEventListener('online', queue.refresh);
       document.removeEventListener('visibilitychange', refreshVisible);
     };
-    stopQueue.current = stopThisQueue;
+    queueControl.current = { stop: stopThisQueue, notesChanged: queue.notesChanged };
     return stopThisQueue;
   }, [uid, dek, status, keyId, iv, ciphertext, current?.failed, importSession, getNotes, onImported]);
 
@@ -145,6 +137,7 @@ export function useLineInboxImport({ uid, dek, getNotes, onImported, onCancelled
     inboxIds: report?.report.ids ?? null,
     issue: receiptError === receiptSession ? 'blocked' as const : report?.report.issue ?? null,
     lastCount: report?.lastCount ?? 0,
+    notesChanged,
     stop,
   };
 }

@@ -1,4 +1,7 @@
 import type { InboxEntry, ImportResult } from './lineInbox';
+import { computeTopSortOrder, type OrderableNote } from './noteOrdering';
+
+type ImportOrderNote = OrderableNote & { isDeleted: boolean };
 
 const MIN_RETRY_MS = 2_000;
 const MAX_RETRY_MS = 60_000;
@@ -15,7 +18,8 @@ interface QueueOptions {
   linked: boolean;
   fetch: () => Promise<InboxEntry[]>;
   subscribe: (accept: (entries: InboxEntry[]) => void, failed: (error: Error) => void) => () => void;
-  importEntry: (entry: InboxEntry, isActive: () => boolean) => Promise<ImportResult>;
+  getNotes: () => readonly ImportOrderNote[] | null;
+  importEntry: (entry: InboxEntry, sortOrder: number, isActive: () => boolean) => Promise<ImportResult>;
   publish: (report: LineImportReport) => void;
   imported: (count: number) => void;
   enqueue: (run: () => Promise<void>) => void;
@@ -38,6 +42,8 @@ export function startLineImportQueue(options: QueueOptions) {
   let retrying = false;
   let blockedRead = false;
   let readFailed = false;
+  let waitingForNotes = false;
+  let lastSortOrder: number | undefined;
   let revision = 0;
   const blocked = new Set<string>();
   const consumed = new Set<string>();
@@ -132,15 +138,29 @@ export function startLineImportQueue(options: QueueOptions) {
       }
       const startRevision = revision;
       let transientFailure = readFailed;
+      waitingForNotes = false;
       for (const entry of entries ?? []) {
         if (!isActive() || blockedRead) break;
         if (consumed.has(entry.id) || blocked.has(entry.id)) continue;
+        const notes = options.getNotes();
+        if (!notes) {
+          waitingForNotes = true;
+          break;
+        }
+        const unpinned: OrderableNote[] = notes.filter((note) => !note.isPinned && !note.isDeleted);
+        if (lastSortOrder !== undefined) {
+          unpinned.push({ id: '', isPinned: false, sortOrder: lastSortOrder, updatedAt: null });
+        }
+        const sortOrder = computeTopSortOrder(unpinned);
         try {
-          const result = await options.importEntry(entry, isActive);
+          const result = await options.importEntry(entry, sortOrder, isActive);
           if (!active || result === 'stopped') return;
           if (result === 'conflict') blocked.add(entry.id);
           else consumed.add(entry.id);
-          if (result === 'imported') count += 1;
+          if (result === 'imported') {
+            lastSortOrder = sortOrder;
+            count += 1;
+          }
         } catch (error) {
           if (!active) return;
           if (temporary(error)) {
@@ -167,6 +187,9 @@ export function startLineImportQueue(options: QueueOptions) {
   if (options.linked) watch();
   else schedule();
   return {
+    notesChanged() {
+      if (waitingForNotes) schedule();
+    },
     refresh() {
       if (!active || blockedRead) return;
       needsFetch = true;

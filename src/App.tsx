@@ -141,8 +141,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   const editorSessionRef = useRef(0);
   const savingNoteRef = useRef<{ id: string | null } | null>(null);
   const cancelledNotesRef = useRef(new Set<string>());
-  const notesRef = useRef(notes);
-  notesRef.current = notes;
+  const lineOrderNotesRef = useRef<NoteListItem[] | null>(null);
   const toastSeqRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastDecryptedRef = useRef<{ id: string; iv: string; ciphertext: string } | null>(null);
@@ -196,7 +195,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const getImportNotes = useCallback(() => notesRef.current, []);
+  const getImportNotes = useCallback(() => lineOrderNotesRef.current, []);
   const onLineImported = useCallback((count: number) => {
     pushToast(`LINEから ${count} 件のメモを取り込みました。`, 'success');
   }, [pushToast]);
@@ -236,7 +235,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     uid: lineEnabled ? user?.uid ?? null : null, dek, getNotes: getImportNotes,
     onImported: onLineImported, onCancelled: onLineCancelled,
   });
-  const { stop: stopLineImport } = lineIntegration;
+  const { stop: stopLineImport, notesChanged: notifyLineNotesChanged } = lineIntegration;
   const clearLineLaunch = useCallback(() => setLineLaunch(null), []);
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
@@ -296,6 +295,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
 
   const clearSessionState = useCallback(() => {
     stopLineImport();
+    lineOrderNotesRef.current = null;
     editorSessionRef.current += 1;
     decryptSeqRef.current += 1;
     savingNoteRef.current = null;
@@ -405,18 +405,25 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     let active = true;
     const unsubscribe = subscribeToNotes(
       user.uid,
-      (incomingNotes) => {
+      (incomingNotes, fromCache) => {
         if (active && editorSessionRef.current === editSession && auth.currentUser?.uid === user.uid) {
-          setNotes(incomingNotes.filter(({ id }) => !cancelledNotesRef.current.has(id)));
+          const visibleNotes = incomingNotes.filter(({ id }) => !cancelledNotesRef.current.has(id));
+          setNotes(visibleNotes);
+          // Cached snapshots remain visible while LINE ordering waits for the server list.
+          lineOrderNotesRef.current = fromCache ? null : visibleNotes;
+          if (!fromCache) notifyLineNotesChanged();
         }
       },
       () => {
-        if (active && editorSessionRef.current === editSession) setNotesError('メモの同期リスナーでエラーが発生しました。');
+        if (active && editorSessionRef.current === editSession) {
+          lineOrderNotesRef.current = null;
+          setNotesError('メモの同期リスナーでエラーが発生しました。');
+        }
       },
     );
 
     return () => { active = false; unsubscribe(); };
-  }, [user, dek]);
+  }, [user, dek, notifyLineNotesChanged]);
 
   const selectedNote = useMemo(
     () => notes.find((n) => n.id === selectedNoteId) ?? null,
@@ -1011,6 +1018,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
 
   const handleLockNow = () => {
     stopLineImport();
+    lineOrderNotesRef.current = null;
     void flushChecklistSave();
     editorSessionRef.current += 1;
     decryptSeqRef.current += 1;
