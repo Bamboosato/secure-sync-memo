@@ -23,6 +23,7 @@ import { useLineInboxImport } from './hooks/useLineInboxImport';
 import { copyTextToClipboard, initCopyCommandHandler } from './lib/clipboard';
 import { verifyKeyCheck } from './lib/crypto';
 import { clearCachedDek, loadCachedDek, saveCachedDek } from './lib/dekCache';
+import { type DraftSnapshot, EMPTY_DRAFT_SNAPSHOT, hasDraftChanges } from './lib/draftState';
 import { auth, secureSignOut } from './lib/firebase';
 import { initFormValidationSync } from './lib/formValidation';
 import {
@@ -62,7 +63,11 @@ interface ConfirmRequest {
   title: string;
   message: ReactNode;
   confirmLabel: string;
+  cancelLabel?: string;
   tone: 'danger' | 'primary';
+  secondaryActionLabel?: string;
+  secondaryActionTone?: 'danger' | 'danger-outline' | 'primary' | 'secondary';
+  onSecondaryAction?: () => void;
   onConfirm: () => void;
   targetNoteId?: string;
 }
@@ -144,7 +149,15 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   const lineOrderNotesRef = useRef<NoteListItem[] | null>(null);
   const toastSeqRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const lastDecryptedRef = useRef<{ id: string; iv: string; ciphertext: string } | null>(null);
+  const lastDecryptedRef = useRef<{ id: string; iv: string; ciphertext: string; body: string } | null>(null);
+  const savedBaselineRef = useRef<DraftSnapshot | null>(null);
+  const draftValuesRef = useRef<DraftSnapshot>(EMPTY_DRAFT_SNAPSHOT);
+  draftValuesRef.current = {
+    title: draftTitle,
+    tags: draftTags,
+    body: draftBody,
+    isPinned: draftIsPinned,
+  };
   const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const checklistSaveTimerRef = useRef<number | null>(null);
   const checklistPendingRef = useRef<{
@@ -215,6 +228,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     if (selectedWasCancelled) {
       decryptSeqRef.current += 1;
       lastDecryptedRef.current = null;
+      savedBaselineRef.current = null;
       selectedNoteIdRef.current = null;
       setSelectedNoteId(null);
       setIsNewDraft(false);
@@ -305,6 +319,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     setIsRefreshing(false);
     cancelChecklistSave();
     lastDecryptedRef.current = null;
+    savedBaselineRef.current = null;
     setDek(null);
     setRememberDevice(false);
     setKeyDoc(null);
@@ -447,6 +462,12 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       prevDecrypted.iv === selectedNote.iv &&
       prevDecrypted.ciphertext === selectedNote.ciphertext
     ) {
+      savedBaselineRef.current = {
+        title: selectedNote.title,
+        tags: selectedNote.tags,
+        body: prevDecrypted.body,
+        isPinned: selectedNote.isPinned,
+      };
       return;
     }
 
@@ -461,12 +482,20 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
           id: selectedNote.id,
           iv: selectedNote.iv,
           ciphertext: selectedNote.ciphertext,
+          body: plainBody,
+        };
+        savedBaselineRef.current = {
+          title: selectedNote.title,
+          tags: selectedNote.tags,
+          body: plainBody,
+          isPinned: selectedNote.isPinned,
         };
         setDraftBody(plainBody);
         setIsDecrypting(false);
       })
       .catch(() => {
         if (decryptSeqRef.current !== currentSeq) return;
+        savedBaselineRef.current = null;
         setDraftBody('');
         setDecryptError(
           'このメモの復号に失敗しました。暗号化鍵が異なるか、データが破損している可能性があります。',
@@ -540,6 +569,17 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         },
         dek, canCommit,
       );
+      if (
+        isCurrent() &&
+        selectedNoteIdRef.current === pending.noteId &&
+        !isNewDraftRef.current &&
+        savedBaselineRef.current
+      ) {
+        savedBaselineRef.current = {
+          ...savedBaselineRef.current,
+          body: pending.body,
+        };
+      }
     } catch {
       if (!isCurrent()) return;
       if (selectedNoteIdRef.current === pending.noteId && !isNewDraftRef.current) {
@@ -564,7 +604,18 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       setDraftBody(nextBody);
 
       if (isNewDraft || isDirty || !selectedNoteId) {
-        setIsDirty(true);
+        setIsDirty(
+          hasDraftChanges({
+            isNewDraft,
+            baseline: savedBaselineRef.current,
+            draft: {
+              title: draftTitle,
+              tags: draftTags,
+              body: nextBody,
+              isPinned: draftIsPinned,
+            },
+          }),
+        );
         return;
       }
 
@@ -642,14 +693,17 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   }, [draftBody, isDecrypting, pushToast]);
 
   const handleSaveNote = useCallback(
-    async (options?: { source?: 'manual' | 'auto' }) => {
+    async (options?: { source?: 'manual' | 'auto' }): Promise<boolean> => {
       if (!user || !dek || (!selectedNoteId && !isNewDraft) || isSaving || isDecrypting) {
-        return;
+        return false;
       }
-      if (selectedNoteId && cancelledNotesRef.current.has(selectedNoteId)) return;
+      if (selectedNoteId && cancelledNotesRef.current.has(selectedNoteId)) return false;
 
       cancelChecklistSave();
       const source = options?.source ?? 'manual';
+      const savingTitle = draftTitle;
+      const savingTags = draftTags;
+      const savingBody = draftBody;
       const targetIsPinned = isNewDraft ? draftIsPinned : (selectedNote?.isPinned ?? draftIsPinned);
       const targetSortOrder =
         !isNewDraft && selectedNote
@@ -670,24 +724,37 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
           user.uid,
           {
             id: selectedNoteId ?? undefined,
-            title: draftTitle,
-            tags: draftTags,
-            body: draftBody,
+            title: savingTitle,
+            tags: savingTags,
+            body: savingBody,
             isPinned: targetIsPinned,
             sortOrder: targetSortOrder,
             existingCreatedAt: selectedNote?.createdAt ?? null,
           },
           dek, canCommit,
         );
-        if (!isCurrent()) return;
+        if (!isCurrent()) return false;
+        savedBaselineRef.current = {
+          title: savingTitle,
+          tags: savingTags,
+          body: savingBody,
+          isPinned: targetIsPinned,
+        };
         setSelectedNoteId(savedId);
         setIsNewDraft(false);
-        setIsDirty(false);
+        const stillDirty = hasDraftChanges({
+          isNewDraft: false,
+          baseline: savedBaselineRef.current,
+          draft: draftValuesRef.current,
+        });
+        setIsDirty(stillDirty);
         if (source === 'manual') {
           pushToast('メモを保存しました', 'success');
         }
+        return !stillDirty;
       } catch {
         if (isCurrent()) setNotesError('メモの保存・暗号化に失敗しました。');
+        return false;
       } finally {
         if (isCurrent() && savingNoteRef.current === operation) {
           savingNoteRef.current = null;
@@ -721,6 +788,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       !isDirty ||
       isSaving ||
       isDecrypting ||
+      confirmRequest !== null ||
       (!selectedNoteId && !isNewDraft)
     ) {
       return;
@@ -731,7 +799,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     }, 2000);
 
     return () => window.clearTimeout(timer);
-  }, [syncMode, isDirty, isSaving, isDecrypting, selectedNoteId, isNewDraft, handleSaveNote]);
+  }, [syncMode, isDirty, isSaving, isDecrypting, confirmRequest, selectedNoteId, isNewDraft, handleSaveNote]);
 
   const runWithDirtyCheck = useCallback(
     (action: () => void) => {
@@ -755,6 +823,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       if (cancelledNotesRef.current.has(noteId)) return;
       void flushChecklistSave();
       lastDecryptedRef.current = null;
+      savedBaselineRef.current = null;
       setIsNewDraft(false);
       setIsDirty(false);
       setDecryptError(null);
@@ -780,6 +849,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
 
       void flushChecklistSave();
       lastDecryptedRef.current = null;
+      savedBaselineRef.current = null;
       setIsNewDraft(false);
       setDecryptError(null);
       setSelectedNoteId(noteId);
@@ -793,17 +863,31 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       void flushChecklistSave();
       decryptSeqRef.current += 1;
       lastDecryptedRef.current = null;
+      savedBaselineRef.current = EMPTY_DRAFT_SNAPSHOT;
+      const initialTitle = initial?.title ?? '';
+      const initialBody = initial?.body ?? '';
       setListMode('active');
       setSelectedNoteId(null);
       setIsNewDraft(true);
       setEditorViewMode('edit');
-      setDraftTitle(initial?.title ?? '');
+      setDraftTitle(initialTitle);
       setDraftTags([]);
-      setDraftBody(initial?.body ?? '');
+      setDraftBody(initialBody);
       setDraftIsPinned(false);
       setDecryptError(null);
       setIsDecrypting(false);
-      setIsDirty(true);
+      setIsDirty(
+        hasDraftChanges({
+          isNewDraft: true,
+          baseline: EMPTY_DRAFT_SNAPSHOT,
+          draft: {
+            title: initialTitle,
+            tags: [],
+            body: initialBody,
+            isPinned: false,
+          },
+        }),
+      );
       setMobileView('editor');
     },
     [flushChecklistSave],
@@ -820,6 +904,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         void flushChecklistSave();
         decryptSeqRef.current += 1;
         lastDecryptedRef.current = null;
+        savedBaselineRef.current = null;
         setListMode(nextMode);
         setSelectedNoteId(null);
         setIsNewDraft(false);
@@ -847,6 +932,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         await restoreNote(user.uid, noteId);
         if (noteId === selectedNoteId && listMode === 'trash') {
           lastDecryptedRef.current = null;
+          savedBaselineRef.current = null;
           setSelectedNoteId(null);
           setIsNewDraft(false);
           setEditorViewMode('preview');
@@ -876,6 +962,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         await softDeleteNote(user.uid, deletingId);
         if (deletingId === selectedNoteId) {
           lastDecryptedRef.current = null;
+          savedBaselineRef.current = null;
           setSelectedNoteId(null);
           setIsNewDraft(false);
           setEditorViewMode('preview');
@@ -928,6 +1015,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         await permanentlyDeleteNote(user.uid, deletingId);
         if (deletingId === selectedNoteId) {
           lastDecryptedRef.current = null;
+          savedBaselineRef.current = null;
           setSelectedNoteId(null);
           setIsNewDraft(false);
           setEditorViewMode('preview');
@@ -972,6 +1060,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       await emptyTrash(user.uid, targetIds);
       if (selectedNoteId && targetIds.includes(selectedNoteId)) {
         lastDecryptedRef.current = null;
+        savedBaselineRef.current = null;
         setSelectedNoteId(null);
         setIsNewDraft(false);
         setEditorViewMode('preview');
@@ -1029,6 +1118,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     setIsChecklistSavePending(false);
     void clearCachedDek(user?.uid);
     lastDecryptedRef.current = null;
+    savedBaselineRef.current = null;
     setDek(null);
     setRememberDevice(false);
     setNotes([]);
@@ -1145,13 +1235,121 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
 
   const handleToggleEditorPin = useCallback(() => {
     if (isNewDraft) {
-      setDraftIsPinned((prev) => !prev);
+      const nextPinned = !draftIsPinned;
+      setDraftIsPinned(nextPinned);
+      setIsDirty(
+        hasDraftChanges({
+          isNewDraft: true,
+          baseline: savedBaselineRef.current,
+          draft: {
+            title: draftTitle,
+            tags: draftTags,
+            body: draftBody,
+            isPinned: nextPinned,
+          },
+        }),
+      );
       return;
     }
     if (selectedNoteId) {
       void handleTogglePinNote(selectedNoteId);
     }
-  }, [isNewDraft, selectedNoteId, handleTogglePinNote]);
+  }, [isNewDraft, draftIsPinned, draftTitle, draftTags, draftBody, selectedNoteId, handleTogglePinNote]);
+
+  const clearNewDraftToList = useCallback((afterLeave?: () => void) => {
+    decryptSeqRef.current += 1;
+    lastDecryptedRef.current = null;
+    savedBaselineRef.current = null;
+    setSelectedNoteId(null);
+    setIsNewDraft(false);
+    setEditorViewMode('preview');
+    setDraftTitle('');
+    setDraftTags([]);
+    setDraftBody('');
+    setDraftIsPinned(false);
+    setIsDirty(false);
+    setDecryptError(null);
+    setIsDecrypting(false);
+    setMobileView('list');
+    afterLeave?.();
+  }, []);
+
+  const handleBackToList = useCallback(
+    (afterLeave?: () => void) => {
+      if (!isDirty) {
+        if (isNewDraft) {
+          clearNewDraftToList(afterLeave);
+        } else {
+          void flushChecklistSave();
+          setEditorViewMode('preview');
+          setMobileView('list');
+          afterLeave?.();
+        }
+        return;
+      }
+
+      const discardAndLeave = () => {
+        if (isNewDraft) {
+          clearNewDraftToList(afterLeave);
+          return;
+        }
+        cancelChecklistSave();
+        const baseline = savedBaselineRef.current;
+        if (baseline) {
+          setDraftTitle(baseline.title);
+          setDraftTags([...baseline.tags]);
+          setDraftBody(baseline.body);
+        }
+        lastDecryptedRef.current = null;
+        setIsDirty(false);
+        setEditorViewMode('preview');
+        setMobileView('list');
+        afterLeave?.();
+      };
+
+      if (!decryptError && !isDecrypting && !isSaving) {
+        setConfirmRequest({
+          title: '未保存の変更があります',
+          message: '未保存の変更があります。一覧に戻る前に保存しますか？',
+          cancelLabel: '編集を続ける',
+          secondaryActionLabel: '破棄して一覧へ',
+          secondaryActionTone: 'danger-outline',
+          onSecondaryAction: discardAndLeave,
+          confirmLabel: '保存して一覧へ',
+          tone: 'primary',
+          onConfirm: () => {
+            void handleSaveNote({ source: 'manual' }).then((saved) => {
+              if (saved) {
+                setEditorViewMode('preview');
+                setMobileView('list');
+                afterLeave?.();
+              }
+            });
+          },
+        });
+      } else {
+        setConfirmRequest({
+          title: '未保存の変更があります',
+          message: '未保存の変更があります。破棄して一覧に戻りますか？',
+          cancelLabel: '編集を続ける',
+          confirmLabel: '破棄して一覧へ',
+          tone: 'danger',
+          onConfirm: discardAndLeave,
+        });
+      }
+    },
+    [
+      isDirty,
+      isNewDraft,
+      decryptError,
+      isDecrypting,
+      isSaving,
+      clearNewDraftToList,
+      flushChecklistSave,
+      cancelChecklistSave,
+      handleSaveNote,
+    ],
+  );
 
   const handleReorderNotes = useCallback(
     async (section: 'pinned' | 'unpinned', activeId: string, overId: string) => {
@@ -1249,12 +1447,26 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         void handleSaveNote({ source: 'manual' });
       } else if (action === 'focus-search') {
         e.preventDefault();
-        setSidebarCollapsed(false);
-        setMobileView('list');
-        window.requestAnimationFrame(() => {
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
-        });
+        const isMobileViewport =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(max-width: 767px)').matches;
+        if (isMobileViewport && mobileView === 'editor') {
+          handleBackToList(() => {
+            setSidebarCollapsed(false);
+            window.requestAnimationFrame(() => {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            });
+          });
+        } else {
+          setSidebarCollapsed(false);
+          setMobileView('list');
+          window.requestAnimationFrame(() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          });
+        }
       } else if (action === 'toggle-view-mode') {
         e.preventDefault();
         handleViewModeChange(editorViewMode === 'preview' ? 'edit' : 'preview');
@@ -1277,9 +1489,11 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     isSelectedNoteTrashed,
     searchQuery,
     editorViewMode,
+    mobileView,
     handleSaveNote,
     handleCreateNew,
     handleViewModeChange,
+    handleBackToList,
   ]);
 
   const renderWithUpdateBanner = (content: ReactNode) => (
@@ -1498,15 +1712,48 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
           onViewModeChange={handleViewModeChange}
           onTitleChange={(value) => {
             setDraftTitle(value);
-            setIsDirty(true);
+            setIsDirty(
+              hasDraftChanges({
+                isNewDraft,
+                baseline: savedBaselineRef.current,
+                draft: {
+                  title: value,
+                  tags: draftTags,
+                  body: draftBody,
+                  isPinned: draftIsPinned,
+                },
+              }),
+            );
           }}
           onTagsChange={(nextTags) => {
             setDraftTags(nextTags);
-            setIsDirty(true);
+            setIsDirty(
+              hasDraftChanges({
+                isNewDraft,
+                baseline: savedBaselineRef.current,
+                draft: {
+                  title: draftTitle,
+                  tags: nextTags,
+                  body: draftBody,
+                  isPinned: draftIsPinned,
+                },
+              }),
+            );
           }}
           onBodyChange={(value) => {
             setDraftBody(value);
-            setIsDirty(true);
+            setIsDirty(
+              hasDraftChanges({
+                isNewDraft,
+                baseline: savedBaselineRef.current,
+                draft: {
+                  title: draftTitle,
+                  tags: draftTags,
+                  body: value,
+                  isPinned: draftIsPinned,
+                },
+              }),
+            );
           }}
           onToggleChecklistLine={handleToggleChecklistLine}
           onCopyBody={() => void handleCopyBody()}
@@ -1531,7 +1778,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
             }
           }}
           onBackToActiveList={() => handleListModeChange('active')}
-          onBackToList={() => setMobileView('list')}
+          onBackToList={() => handleBackToList()}
           onCreateNew={handleCreateNew}
         />
       </main>
@@ -1541,7 +1788,11 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         title={confirmRequest?.title ?? ''}
         message={confirmRequest?.message ?? ''}
         confirmLabel={confirmRequest?.confirmLabel ?? '実行'}
+        cancelLabel={confirmRequest?.cancelLabel}
         tone={confirmRequest?.tone ?? 'danger'}
+        secondaryActionLabel={confirmRequest?.secondaryActionLabel}
+        secondaryActionTone={confirmRequest?.secondaryActionTone}
+        onSecondaryAction={confirmRequest?.onSecondaryAction}
         onConfirm={() => confirmRequest?.onConfirm()}
         onClose={() => setConfirmRequest(null)}
       />

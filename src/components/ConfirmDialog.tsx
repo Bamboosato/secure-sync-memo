@@ -8,9 +8,19 @@ export interface ConfirmDialogProps {
   confirmLabel: string;
   cancelLabel?: string;
   tone?: 'danger' | 'primary';
+  secondaryActionLabel?: string;
+  secondaryActionTone?: 'danger' | 'danger-outline' | 'primary' | 'secondary';
+  onSecondaryAction?: () => void;
   onConfirm: () => void;
   onClose: () => void;
 }
+
+const SECONDARY_TONE_CLASS_MAP = {
+  danger: 'btn-danger',
+  'danger-outline': 'btn-danger-outline',
+  primary: 'btn-primary',
+  secondary: 'btn-secondary',
+} as const;
 
 export function ConfirmDialog({
   open,
@@ -19,15 +29,20 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel = 'キャンセル',
   tone = 'danger',
+  secondaryActionLabel,
+  secondaryActionTone = 'secondary',
+  onSecondaryAction,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const onConfirmRef = useRef(onConfirm);
+  const onSecondaryActionRef = useRef(onSecondaryAction);
   const onCloseRef = useRef(onClose);
 
   onConfirmRef.current = onConfirm;
+  onSecondaryActionRef.current = onSecondaryAction;
   onCloseRef.current = onClose;
 
   useEffect(() => {
@@ -56,6 +71,8 @@ export function ConfirmDialog({
       dialog.returnValue = '';
       if (result === 'confirm') {
         onConfirmRef.current();
+      } else if (result === 'secondary') {
+        onSecondaryActionRef.current?.();
       }
       onCloseRef.current();
     };
@@ -78,10 +95,22 @@ export function ConfirmDialog({
       <div className="dialog-body">
         <p style={{ margin: 0, lineHeight: 1.6 }}>{message}</p>
       </div>
-      <form method="dialog" className="dialog-footer">
+      <form
+        method="dialog"
+        className={secondaryActionLabel ? 'dialog-footer dialog-footer-triple' : 'dialog-footer'}
+      >
         <button type="submit" value="cancel" className="btn btn-secondary" autoFocus>
           {cancelLabel}
         </button>
+        {secondaryActionLabel && (
+          <button
+            type="submit"
+            value="secondary"
+            className={`btn ${SECONDARY_TONE_CLASS_MAP[secondaryActionTone]}`}
+          >
+            {secondaryActionLabel}
+          </button>
+        )}
         <button
           type="submit"
           value="confirm"
