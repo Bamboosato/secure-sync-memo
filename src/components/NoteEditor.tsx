@@ -79,7 +79,7 @@ function formatMetaTimestamp(ts: Timestamp | null): string | null {
 
 export function NoteEditor({
   hasSelection,
-  noteId: _noteId,
+  noteId,
   isNewDraft,
   isPinned,
   isTrashView,
@@ -116,6 +116,11 @@ export function NoteEditor({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const textareaId = useId();
+
+  useEffect(() => {
+    setTagDraft('');
+    setTagInputFocused(false);
+  }, [noteId, isNewDraft, hasSelection]);
 
   const effectiveViewMode: EditorViewMode = isTrashedNote
     ? 'preview'

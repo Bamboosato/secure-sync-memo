@@ -225,6 +225,21 @@ dialog[open] {
   border-top: 1px solid var(--border-color);
 }
 
+.dialog-footer-triple {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 520px) {
+  .dialog-footer-triple {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .dialog-footer-triple .btn {
+    width: 100%;
+  }
+}
+
 .line-settings {
   display: flex;
   flex-direction: column;
