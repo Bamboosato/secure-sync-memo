@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VITE_FIREBASE_API_KEY: fake-api-key
+  VITE_FIREBASE_AUTH_DOMAIN: demo-secure-sync-memo.firebaseapp.com
+  VITE_FIREBASE_PROJECT_ID: demo-secure-sync-memo
+  VITE_FIREBASE_STORAGE_BUCKET: demo-secure-sync-memo.appspot.com
+  VITE_FIREBASE_MESSAGING_SENDER_ID: '123456789'
+  VITE_FIREBASE_APP_ID: '1:123456789:web:ci-dummy'
+  VITE_LINE_INTEGRATION_ENABLED: 'true'
+
+jobs:
+  build-and-unit:
+    name: Build and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+      - name: Install Web and Functions dependencies
+        run: |
+          npm ci --no-audit
+          npm --prefix functions ci --no-audit
+      - name: Web unit tests and build
+        run: |
+          npm test
+          npm run build
+      - name: Functions build and webhook tests
+        run: npm --prefix functions test
+      - name: Report dependency audits (advisory only)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          npm_config_fetch_retries: '1'
+          npm_config_fetch_timeout: '15000'
+        run: |
+          audit() {
+            local name="$1" dir="$2" report status=0
+            shift 2
+            report=$(mktemp)
+            npm --prefix "$dir" audit --json "$@" > "$report" || status=$?
+            if ! node --input-type=module - "$name" "$report" "$status" <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const [, , name, report, status] = process.argv;
+          const result = JSON.parse(readFileSync(report, 'utf8'));
+          const counts = result.metadata?.vulnerabilities;
+          const keys = ['critical', 'high', 'moderate', 'low', 'info', 'total'];
+          if (result.error || !['0', '1'].includes(status) ||
+              !keys.every(key => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0)) {
+            process.exit(1);
+          }
+          const message = keys.map(key => key + ': ' + counts[key]).join(', ');
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, '- ' + name + ': ' + message + '\n');
+          NODE
+            then
+              echo "::warning::$name audit unavailable; no vulnerability count established."
+              printf -- '- %s: audit unavailable\n' "$name" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            rm -- "$report"
+          }
+          echo '### Dependency audits (report only)' >> "$GITHUB_STEP_SUMMARY"
+          audit 'Web (all dependencies)' . --include=dev
+          audit 'Web (production dependencies)' . --omit=dev
+          audit 'Functions (all dependencies)' functions --include=dev
+          audit 'Functions (production dependencies)' functions --omit=dev
+
+  firestore-integration:
+    name: Firestore integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install and build Functions
+        run: |
+          npm ci --no-audit
+          npm --prefix functions ci --no-audit
+          npm --prefix functions run build
+      - name: Run rules and LINE tests against the demo Firestore emulator
+        run: |
+          npx --yes --package=firebase-tools@15.17.0 firebase emulators:exec \
+            --project demo-secure-sync-memo --only firestore \
+            'node --test tests/firestore.rules.mjs && npm --prefix functions run test:firestore && node node_modules/vitest/vitest.mjs run src/lib/lineInbox.test.ts'

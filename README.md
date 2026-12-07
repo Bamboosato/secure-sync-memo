@@ -139,3 +139,7 @@ npm run build
 ```
 
 Emulator試験にはFirebase CLIとJavaが必要です。通常メモのRulesとHostingを反映する場合は `firebase deploy --project "対象プロジェクトID" --only firestore:rules,hosting` を実行します。LINE Functionsを反映する場合は、上の導入手順で対象プロジェクトとSecret Managerの設定を確認してください。
+
+### GitHub Actions
+
+`main` 向けのPR（Dependabotを含む）と `main` へのpushで、Webのビルド・単体テスト、FunctionsのWebhookテスト、デモFirestoreでのRules・LINEサーバー・クライアントテストを実行します。Node.js 22とJava 21を使用し、本番認証情報の参照やデプロイは行いません。WebとFunctionsの依存監査は Actions の実行サマリーに個別に表示し、現段階ではマージ判定に含めません。
