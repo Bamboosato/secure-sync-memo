@@ -33,6 +33,7 @@ import {
 } from './lib/launchParams';
 import { lineEnabled, type LineLaunch } from './lib/lineLink';
 import { toggleMarkdownChecklistLine } from './lib/markdown';
+import { type NoteSwipeDirection, getNoteNeighbors } from './lib/noteSwipe';
 import { matchAppShortcut } from './lib/shortcuts';
 import {
   type NoteListItem,
@@ -119,6 +120,16 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       ? window.matchMedia('(min-width: 1024px)').matches
       : false,
   );
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false,
+  );
+  const [noteTransition, setNoteTransition] = useState<{
+    noteId: string;
+    direction: NoteSwipeDirection;
+    seq: number;
+  } | null>(null);
 
   const [draftTitle, setDraftTitle] = useState('');
   const [draftTags, setDraftTags] = useState<string[]>([]);
@@ -135,7 +146,8 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
-  const [isChecklistSavePending, setIsChecklistSavePending] = useState(false);
+  const [checklistPendingNoteId, setChecklistPendingNoteId] = useState<string | null>(null);
+  const isChecklistSavePending = checklistPendingNoteId !== null;
   const [pendingLaunchIntent, setPendingLaunchIntent] = useState<PendingLaunchIntent | null>(
     () => captureLaunchIntentFromWindow(),
   );
@@ -144,6 +156,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   const authSeqRef = useRef(0);
   const previousUidRef = useRef<string | null>(null);
   const editorSessionRef = useRef(0);
+  const noteTransitionSeqRef = useRef(0);
   const savingNoteRef = useRef<{ id: string | null } | null>(null);
   const cancelledNotesRef = useRef(new Set<string>());
   const lineOrderNotesRef = useRef<NoteListItem[] | null>(null);
@@ -180,7 +193,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       checklistSaveTimerRef.current = null;
     }
     checklistPendingRef.current = null;
-    setIsChecklistSavePending(false);
+    setChecklistPendingNoteId(null);
   }, []);
 
   const pushToast = useCallback(
@@ -222,7 +235,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     if (cancelled(savingNoteRef.current?.id)) {
       savingNoteRef.current = null;
       setIsSaving(false);
-      setIsChecklistSavePending(Boolean(checklistPendingRef.current));
+      setChecklistPendingNoteId(checklistPendingRef.current?.noteId ?? null);
     }
     const selectedWasCancelled = cancelled(selectedNoteIdRef.current);
     if (selectedWasCancelled) {
@@ -233,6 +246,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       setSelectedNoteId(null);
       setIsNewDraft(false);
       setEditorViewMode('preview');
+      setNoteTransition(null);
       setDraftTitle('');
       setDraftTags([]);
       setDraftBody('');
@@ -328,6 +342,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     setSelectedNoteId(null);
     setIsNewDraft(false);
     setEditorViewMode('preview');
+    setNoteTransition(null);
     setDraftTitle('');
     setDraftTags([]);
     setDraftBody('');
@@ -447,7 +462,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
 
   // Decrypt selected note whenever selection changes or remote update arrives while clean.
   useEffect(() => {
-    if (!dek || !selectedNote || isNewDraft || isDirty || isChecklistSavePending) {
+    if (!dek || !selectedNote || isNewDraft || isDirty || checklistPendingNoteId === selectedNote.id) {
       return;
     }
 
@@ -502,7 +517,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         );
         setIsDecrypting(false);
       });
-  }, [dek, selectedNote, isNewDraft, isDirty, isChecklistSavePending]);
+  }, [dek, selectedNote, isNewDraft, isDirty, checklistPendingNoteId]);
 
   const activeNotes = useMemo(
     () => notes.filter((n) => !n.isDeleted),
@@ -536,13 +551,13 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
 
     const pending = checklistPendingRef.current;
     if (!pending) {
-      setIsChecklistSavePending(false);
+      setChecklistPendingNoteId(null);
       return;
     }
     checklistPendingRef.current = null;
 
     if (!user || !dek || cancelledNotesRef.current.has(pending.noteId)) {
-      setIsChecklistSavePending(false);
+      setChecklistPendingNoteId(null);
       return;
     }
 
@@ -590,7 +605,9 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       if (isCurrent() && savingNoteRef.current === operation) {
         savingNoteRef.current = null;
         setIsSaving(false);
-        if (!checklistPendingRef.current) setIsChecklistSavePending(false);
+        if (!checklistPendingRef.current) {
+          setChecklistPendingNoteId(null);
+        }
       }
     }
   }, [user, dek]);
@@ -633,7 +650,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         sortOrder: targetSortOrder,
         existingCreatedAt: selectedNote?.createdAt ?? null,
       };
-      setIsChecklistSavePending(true);
+      setChecklistPendingNoteId(selectedNoteId);
 
       if (checklistSaveTimerRef.current !== null) {
         window.clearTimeout(checklistSaveTimerRef.current);
@@ -819,7 +836,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   );
 
   const selectNoteDirectly = useCallback(
-    (noteId: string) => {
+    (noteId: string, transitionDirection?: NoteSwipeDirection) => {
       if (cancelledNotesRef.current.has(noteId)) return;
       void flushChecklistSave();
       lastDecryptedRef.current = null;
@@ -830,6 +847,12 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       setSelectedNoteId(noteId);
       setEditorViewMode('preview');
       setMobileView('editor');
+      if (transitionDirection) {
+        const seq = ++noteTransitionSeqRef.current;
+        setNoteTransition({ noteId, direction: transitionDirection, seq });
+      } else {
+        setNoteTransition(null);
+      }
     },
     [flushChecklistSave],
   );
@@ -854,6 +877,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       setDecryptError(null);
       setSelectedNoteId(noteId);
       setEditorViewMode('preview');
+      setNoteTransition(null);
     },
     [isDirty, selectedNoteId, isNewDraft, flushChecklistSave],
   );
@@ -870,6 +894,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       setSelectedNoteId(null);
       setIsNewDraft(true);
       setEditorViewMode('edit');
+      setNoteTransition(null);
       setDraftTitle(initialTitle);
       setDraftTags([]);
       setDraftBody(initialBody);
@@ -909,6 +934,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         setSelectedNoteId(null);
         setIsNewDraft(false);
         setEditorViewMode('preview');
+        setNoteTransition(null);
         setDraftTitle('');
         setDraftTags([]);
         setDraftBody('');
@@ -1115,7 +1141,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     setIsSaving(false);
     setIsDecrypting(false);
     setIsRefreshing(false);
-    setIsChecklistSavePending(false);
+    setChecklistPendingNoteId(null);
     void clearCachedDek(user?.uid);
     lastDecryptedRef.current = null;
     savedBaselineRef.current = null;
@@ -1126,6 +1152,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     setSelectedNoteId(null);
     setIsNewDraft(false);
     setEditorViewMode('preview');
+    setNoteTransition(null);
     setDraftTitle('');
     setDraftTags([]);
     setDraftBody('');
@@ -1199,6 +1226,31 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   const filteredTrashedNotes = useMemo(
     () => trashedNotes.filter(filterNote),
     [trashedNotes, filterNote],
+  );
+
+  const orderedVisibleNotes = useMemo(
+    () =>
+      listMode === 'trash'
+        ? filteredTrashedNotes
+        : [...filteredPinnedNotes, ...filteredUnpinnedNotes],
+    [listMode, filteredTrashedNotes, filteredPinnedNotes, filteredUnpinnedNotes],
+  );
+
+  const noteNeighbors = useMemo(
+    () => getNoteNeighbors(orderedVisibleNotes, isNewDraft ? null : selectedNoteId),
+    [orderedVisibleNotes, isNewDraft, selectedNoteId],
+  );
+
+  const handleNavigateAdjacentNote = useCallback(
+    (direction: NoteSwipeDirection) => {
+      const targetNote =
+        direction === 'prev' ? noteNeighbors.prevNote : noteNeighbors.nextNote;
+      if (!targetNote) {
+        return;
+      }
+      runWithDirtyCheck(() => selectNoteDirectly(targetNote.id, direction));
+    },
+    [noteNeighbors.prevNote, noteNeighbors.nextNote, runWithDirtyCheck, selectNoteDirectly],
   );
 
   const handleTogglePinNote = useCallback(
@@ -1391,6 +1443,19 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     syncSplitCapability();
     mq.addEventListener('change', syncSplitCapability);
     return () => mq.removeEventListener('change', syncSplitCapability);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(max-width: 767px)');
+    const syncMobileViewport = () => {
+      setIsMobileViewport(mq.matches);
+    };
+    syncMobileViewport();
+    mq.addEventListener('change', syncMobileViewport);
+    return () => mq.removeEventListener('change', syncMobileViewport);
   }, []);
 
   useEffect(() => {
@@ -1698,6 +1763,26 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
           isTrashView={listMode === 'trash'}
           isTrashedNote={isSelectedNoteTrashed}
           canSplitView={canSplitView}
+          isMobileViewport={isMobileViewport}
+          hasOpenModal={settingsOpen || confirmRequest !== null}
+          noteNavigation={
+            noteNeighbors.index >= 0
+              ? {
+                  currentIndex: noteNeighbors.index,
+                  total: noteNeighbors.total,
+                  hasPrev: noteNeighbors.prevNote !== null,
+                  hasNext: noteNeighbors.nextNote !== null,
+                }
+              : null
+          }
+          transitionDirection={
+            noteTransition && noteTransition.noteId === selectedNoteId
+              ? noteTransition.direction
+              : null
+          }
+          transitionKey={
+            noteTransition && noteTransition.noteId === selectedNoteId ? noteTransition.seq : 0
+          }
           viewMode={editorViewMode}
           title={draftTitle}
           tags={draftTags}
@@ -1780,6 +1865,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
           onBackToActiveList={() => handleListModeChange('active')}
           onBackToList={() => handleBackToList()}
           onCreateNew={handleCreateNew}
+          onNavigateNote={handleNavigateAdjacentNote}
         />
       </main>
 

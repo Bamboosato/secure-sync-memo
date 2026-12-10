@@ -1022,6 +1022,7 @@ button:focus-visible {
 
 /* Editor Pane */
 .editor-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1084,6 +1085,92 @@ button:focus-visible {
   padding: 1rem;
   gap: 0.75rem;
   overflow-y: auto;
+}
+
+.editor-preview-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  flex: 1;
+  min-width: 0;
+}
+
+@keyframes preview-slide-from-right {
+  from {
+    opacity: 0.65;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes preview-slide-from-left {
+  from {
+    opacity: 0.65;
+    transform: translateX(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .editor-preview-content.preview-slide-from-right {
+    animation: preview-slide-from-right 180ms ease-out both;
+  }
+
+  .editor-preview-content.preview-slide-from-left {
+    animation: preview-slide-from-left 180ms ease-out both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor-preview-content,
+  .editor-preview-content.preview-slide-from-right,
+  .editor-preview-content.preview-slide-from-left {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+.swipe-nav-indicator {
+  position: absolute;
+  top: 50%;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 10;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.18);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.swipe-nav-indicator[data-side='prev'] {
+  left: 0.75rem;
+}
+
+.swipe-nav-indicator[data-side='next'] {
+  right: 0.75rem;
+}
+
+.swipe-nav-indicator[data-ready='true'] {
+  background-color: var(--color-brand);
+  border-color: var(--color-brand);
+  color: var(--color-brand-text);
+}
+
+.swipe-nav-indicator[data-boundary='true'] {
+  border-style: dashed;
+  color: var(--text-secondary);
 }
 
 .editor-title-readonly {
@@ -1606,6 +1693,14 @@ button:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.editor-meta-info {
+  display: contents;
+}
+
+.mobile-note-pager {
+  display: none;
+}
+
 .editor-actionbar {
   display: flex;
   align-items: center;
@@ -1670,6 +1765,66 @@ button:focus-visible {
 
   .editor-shortcut-hint {
     display: none;
+  }
+
+  .editor-meta-bar.has-mobile-pager {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.75rem;
+  }
+
+  .editor-meta-bar.has-mobile-pager .editor-meta-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .editor-meta-bar.has-mobile-pager .editor-meta-dates {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-note-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+
+  .mobile-note-pager-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color 150ms ease, scale 150ms ease;
+  }
+
+  .mobile-note-pager-btn:active:not(:disabled) {
+    scale: 0.96;
+  }
+
+  .mobile-note-pager-btn:focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+
+  .mobile-note-pager-count {
+    min-width: 2.75rem;
+    text-align: center;
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .note-card-actions {
@@ -1769,6 +1924,11 @@ button:focus-visible {
 
   .note-pin-btn:not(.pinned) {
     opacity: 0.65;
+  }
+
+  .mobile-note-pager-btn {
+    min-width: 38px;
+    min-height: 36px;
   }
 }
 
