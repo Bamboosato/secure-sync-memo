@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   Bold,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Code,
   Columns2,
   Copy,
@@ -27,9 +29,25 @@ import {
   continueMarkdownListOnEnter,
   getNoteBodyStats,
 } from '../lib/editorHelpers';
+import {
+  type NoteSwipeDirection,
+  type SwipeAxisLock,
+  type SwipeEvaluation,
+  evaluateHorizontalSwipe,
+  hasHorizontallyScrollableAncestor,
+  isTouchWithinEdgeGuard,
+  resolveSwipeAxisLock,
+} from '../lib/noteSwipe';
 import { MarkdownPreview } from './MarkdownPreview';
 
 export type EditorViewMode = 'preview' | 'split' | 'edit';
+
+export interface NoteNavigationState {
+  currentIndex: number;
+  total: number;
+  hasPrev: boolean;
+  hasNext: boolean;
+}
 
 interface NoteEditorProps {
   hasSelection: boolean;
@@ -39,6 +57,11 @@ interface NoteEditorProps {
   isTrashView: boolean;
   isTrashedNote: boolean;
   canSplitView: boolean;
+  isMobileViewport?: boolean;
+  hasOpenModal?: boolean;
+  noteNavigation?: NoteNavigationState | null;
+  transitionDirection?: NoteSwipeDirection | null;
+  transitionKey?: number;
   viewMode: EditorViewMode;
   title: string;
   tags: string[];
@@ -64,6 +87,7 @@ interface NoteEditorProps {
   onBackToActiveList: () => void;
   onBackToList: () => void;
   onCreateNew: () => void;
+  onNavigateNote?: (direction: NoteSwipeDirection) => void;
 }
 
 function formatMetaTimestamp(ts: Timestamp | null): string | null {
@@ -85,6 +109,11 @@ export function NoteEditor({
   isTrashView,
   isTrashedNote,
   canSplitView,
+  isMobileViewport = false,
+  hasOpenModal = false,
+  noteNavigation = null,
+  transitionDirection = null,
+  transitionKey = 0,
   viewMode,
   title,
   tags,
@@ -110,16 +139,29 @@ export function NoteEditor({
   onBackToActiveList,
   onBackToList,
   onCreateNew,
+  onNavigateNote,
 }: NoteEditorProps) {
   const [tagDraft, setTagDraft] = useState('');
   const [tagInputFocused, setTagInputFocused] = useState(false);
+  const [swipeState, setSwipeState] = useState<SwipeEvaluation | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const bodyWrapRef = useRef<HTMLDivElement | null>(null);
+  const swipeGestureRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    viewportWidth: number;
+    axisLock: SwipeAxisLock;
+  } | null>(null);
   const textareaId = useId();
 
   useEffect(() => {
     setTagDraft('');
     setTagInputFocused(false);
+    if (bodyWrapRef.current) {
+      bodyWrapRef.current.scrollTop = 0;
+    }
   }, [noteId, isNewDraft, hasSelection]);
 
   const effectiveViewMode: EditorViewMode = isTrashedNote
@@ -127,6 +169,155 @@ export function NoteEditor({
     : !canSplitView && viewMode === 'split'
       ? 'edit'
       : viewMode;
+
+  const showMobileNoteNav =
+    effectiveViewMode === 'preview' &&
+    !isNewDraft &&
+    Boolean(noteNavigation && noteNavigation.total > 1);
+
+  const canSwipeNotes = Boolean(
+    hasSelection && isMobileViewport && showMobileNoteNav && !hasOpenModal && onNavigateNote,
+  );
+
+  const navRef = useRef({
+    hasPrev: noteNavigation?.hasPrev ?? false,
+    hasNext: noteNavigation?.hasNext ?? false,
+    onNavigateNote,
+  });
+  navRef.current = {
+    hasPrev: noteNavigation?.hasPrev ?? false,
+    hasNext: noteNavigation?.hasNext ?? false,
+    onNavigateNote,
+  };
+
+  useEffect(() => {
+    swipeGestureRef.current = null;
+    setSwipeState(null);
+  }, [noteId, effectiveViewMode, canSwipeNotes]);
+
+  useEffect(() => {
+    const bodyWrapEl = bodyWrapRef.current;
+    if (!canSwipeNotes || !bodyWrapEl) {
+      return;
+    }
+
+    const clearGesture = () => {
+      swipeGestureRef.current = null;
+      setSwipeState(null);
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        clearGesture();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.querySelector('dialog:modal')) {
+        return;
+      }
+      if (typeof window !== 'undefined' && window.getSelection()?.toString().trim()) {
+        return;
+      }
+      const touch = e.touches[0];
+      if (!touch) {
+        return;
+      }
+      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 0;
+      if (isTouchWithinEdgeGuard(touch.clientX, viewportWidth)) {
+        return;
+      }
+      if (hasHorizontallyScrollableAncestor(e.target, bodyWrapEl)) {
+        return;
+      }
+      swipeGestureRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTime: Date.now(),
+        viewportWidth,
+        axisLock: 'undecided',
+      };
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      const gesture = swipeGestureRef.current;
+      if (!gesture) {
+        return;
+      }
+      if (e.touches.length !== 1) {
+        clearGesture();
+        return;
+      }
+      const touch = e.touches[0];
+      if (!touch) {
+        return;
+      }
+
+      const dx = touch.clientX - gesture.startX;
+      const dy = touch.clientY - gesture.startY;
+
+      if (gesture.axisLock === 'undecided') {
+        const nextLock = resolveSwipeAxisLock(dx, dy);
+        if (nextLock === 'undecided') {
+          return;
+        }
+        if (nextLock === 'vertical') {
+          swipeGestureRef.current = null;
+          return;
+        }
+        gesture.axisLock = 'horizontal';
+      }
+
+      if (typeof window !== 'undefined' && window.getSelection()?.toString().trim()) {
+        clearGesture();
+        return;
+      }
+
+      e.preventDefault();
+      const evaluation = evaluateHorizontalSwipe({
+        dx,
+        elapsedMs: Date.now() - gesture.startTime,
+        viewportWidth: gesture.viewportWidth,
+        hasPrev: navRef.current.hasPrev,
+        hasNext: navRef.current.hasNext,
+      });
+      setSwipeState(evaluation);
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      const gesture = swipeGestureRef.current;
+      if (!gesture) {
+        return;
+      }
+      if (gesture.axisLock !== 'horizontal') {
+        swipeGestureRef.current = null;
+        return;
+      }
+      const touch = e.changedTouches[0];
+      const dx = touch ? touch.clientX - gesture.startX : 0;
+      const evaluation = evaluateHorizontalSwipe({
+        dx,
+        elapsedMs: Date.now() - gesture.startTime,
+        viewportWidth: gesture.viewportWidth,
+        hasPrev: navRef.current.hasPrev,
+        hasNext: navRef.current.hasNext,
+      });
+      clearGesture();
+      if (evaluation.willCommit) {
+        navRef.current.onNavigateNote?.(evaluation.direction);
+      }
+    };
+
+    bodyWrapEl.addEventListener('touchstart', handleTouchStart, { passive: true });
+    bodyWrapEl.addEventListener('touchmove', handleTouchMove, { passive: false });
+    bodyWrapEl.addEventListener('touchend', handleTouchEnd, { passive: true });
+    bodyWrapEl.addEventListener('touchcancel', clearGesture, { passive: true });
+
+    return () => {
+      bodyWrapEl.removeEventListener('touchstart', handleTouchStart);
+      bodyWrapEl.removeEventListener('touchmove', handleTouchMove);
+      bodyWrapEl.removeEventListener('touchend', handleTouchEnd);
+      bodyWrapEl.removeEventListener('touchcancel', clearGesture);
+    };
+  }, [canSwipeNotes]);
 
   const isEditingLayout =
     hasSelection && !isTrashedNote && effectiveViewMode !== 'preview' && !isDecrypting;
@@ -241,6 +432,19 @@ export function NoteEditor({
     );
   }
 
+  const previewContentClass = [
+    'editor-preview-content',
+    swipeState === null && transitionDirection === 'next' ? 'preview-slide-from-right' : '',
+    swipeState === null && transitionDirection === 'prev' ? 'preview-slide-from-left' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const previewDragStyle =
+    swipeState !== null
+      ? { transform: `translateX(${swipeState.visualOffsetPx}px)` }
+      : undefined;
+
   return (
     <section className="editor-pane" aria-label={isTrashedNote ? 'ゴミ箱メモ閲覧' : 'メモ編集'}>
       <div className="editor-topbar">
@@ -334,7 +538,7 @@ export function NoteEditor({
         </div>
       </div>
 
-      <div className="editor-body-wrap">
+      <div ref={bodyWrapRef} className="editor-body-wrap">
         {decryptError && (
           <div className="alert alert-error" role="alert">
             <span>{decryptError}</span>
@@ -348,7 +552,11 @@ export function NoteEditor({
         )}
 
         {effectiveViewMode === 'preview' ? (
-          <>
+          <div
+            key={`${noteId ?? 'none'}-${transitionKey}`}
+            className={previewContentClass}
+            style={previewDragStyle}
+          >
             <h1 className="editor-title-readonly">{title || '無題のメモ'}</h1>
 
             {tags.length > 0 && (
@@ -373,7 +581,7 @@ export function NoteEditor({
                 onToggleChecklistLine={onToggleChecklistLine}
               />
             )}
-          </>
+          </div>
         ) : (
           <>
             <input
@@ -565,20 +773,79 @@ export function NoteEditor({
         )}
       </div>
 
-      <div className="editor-meta-bar" aria-label="メモ情報">
-        <span>
-          {bodyStats.chars.toLocaleString('ja-JP')} 文字・{bodyStats.lines.toLocaleString('ja-JP')} 行
-        </span>
-        <span>
-          {isNewDraft
-            ? '新規下書き'
-            : [
-                formattedUpdated ? `更新: ${formattedUpdated}` : null,
-                formattedCreated ? `作成: ${formattedCreated}` : null,
-              ]
-                .filter(Boolean)
-                .join(' / ')}
-        </span>
+      {swipeState !== null && (
+        <div
+          className="swipe-nav-indicator"
+          data-side={swipeState.direction}
+          data-ready={swipeState.willCommit ? 'true' : undefined}
+          data-boundary={!swipeState.canNavigate ? 'true' : undefined}
+          style={{
+            opacity: swipeState.canNavigate
+              ? 0.35 + swipeState.progress * 0.65
+              : 0.25 + swipeState.progress * 0.4,
+            transform: `translateY(-50%) translateX(${
+              swipeState.direction === 'prev'
+                ? Math.round(swipeState.progress * 8)
+                : -Math.round(swipeState.progress * 8)
+            }px) scale(${swipeState.willCommit ? 1.06 : 0.92 + swipeState.progress * 0.08})`,
+          }}
+          aria-hidden="true"
+        >
+          {swipeState.direction === 'prev' ? (
+            <ChevronLeft size={20} aria-hidden="true" />
+          ) : (
+            <ChevronRight size={20} aria-hidden="true" />
+          )}
+        </div>
+      )}
+
+      <div
+        className={`editor-meta-bar${showMobileNoteNav ? ' has-mobile-pager' : ''}`}
+        aria-label="メモ情報"
+      >
+        <div className="editor-meta-info">
+          <span>
+            {bodyStats.chars.toLocaleString('ja-JP')} 文字・{bodyStats.lines.toLocaleString('ja-JP')} 行
+          </span>
+          <span className="editor-meta-dates">
+            {isNewDraft
+              ? '新規下書き'
+              : [
+                  formattedUpdated ? `更新: ${formattedUpdated}` : null,
+                  formattedCreated ? `作成: ${formattedCreated}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' / ')}
+          </span>
+        </div>
+
+        {showMobileNoteNav && noteNavigation && onNavigateNote && (
+          <nav className="mobile-note-pager" aria-label="メモの切り替え">
+            <button
+              type="button"
+              className="mobile-note-pager-btn"
+              onClick={() => onNavigateNote('prev')}
+              disabled={!noteNavigation.hasPrev}
+              aria-label="前のメモへ"
+              title="前のメモへ"
+            >
+              <ChevronLeft size={16} aria-hidden="true" />
+            </button>
+            <span className="mobile-note-pager-count" aria-live="polite">
+              {noteNavigation.currentIndex + 1} / {noteNavigation.total}
+            </span>
+            <button
+              type="button"
+              className="mobile-note-pager-btn"
+              onClick={() => onNavigateNote('next')}
+              disabled={!noteNavigation.hasNext}
+              aria-label="次のメモへ"
+              title="次のメモへ"
+            >
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>
+          </nav>
+        )}
       </div>
 
       <div className="editor-actionbar">
