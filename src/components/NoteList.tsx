@@ -26,7 +26,7 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowLeft, Pin, PinOff, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { ArrowLeft, FileText, Pin, PinOff, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import type { NoteListItem } from '../lib/notes';
 
 export type NoteListMode = 'active' | 'trash';
@@ -536,7 +536,11 @@ function SortableNoteSection({
         id={headingId}
         className={hideHeadingVisually ? 'visually-hidden' : 'note-section-heading'}
       >
-        {section === 'pinned' && <Pin size={13} aria-hidden="true" className="pin-icon-filled" />}
+        {section === 'pinned' ? (
+          <Pin size={13} aria-hidden="true" className="pin-icon-filled" />
+        ) : (
+          <FileText size={13} aria-hidden="true" />
+        )}
         <span>{headingText}</span>
         {!hideHeadingVisually && <span className="note-section-count">{notes.length}</span>}
       </h2>
