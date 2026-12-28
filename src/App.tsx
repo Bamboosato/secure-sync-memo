@@ -1,9 +1,10 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import type { Timestamp } from 'firebase/firestore';
-import { Lock, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings } from 'lucide-react';
+import { HelpCircle, Lock, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { HelpDialog } from './components/HelpDialog';
 import { LineIntegrationSettings } from './components/LineIntegrationSettings';
 import { LoginScreen } from './components/LoginScreen';
 import { type EditorViewMode, NoteEditor } from './components/NoteEditor';
@@ -142,6 +143,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [lineLaunch, setLineLaunch] = useState(initialLineLaunch);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -1493,14 +1495,23 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     }
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      const active = document.activeElement;
+      const isEditableFocused =
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement ||
+        Boolean(active instanceof HTMLElement && active.isContentEditable);
+
       const action = matchAppShortcut(e, {
         hasOpenModal:
           settingsOpen ||
+          helpOpen ||
           confirmRequest !== null ||
           Boolean(document.querySelector('dialog:modal')),
         hasSelection: hasSelection && !isSelectedNoteTrashed,
-        isSearchFocused: document.activeElement === searchInputRef.current,
+        isSearchFocused: active === searchInputRef.current,
         hasSearchQuery: Boolean(searchQuery),
+        isEditableFocused,
       });
 
       if (!action) {
@@ -1541,6 +1552,9 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
       } else if (action === 'clear-search') {
         e.preventDefault();
         setSearchQuery('');
+      } else if (action === 'open-help') {
+        e.preventDefault();
+        setHelpOpen(true);
       }
     };
 
@@ -1549,6 +1563,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
   }, [
     isUnlocked,
     settingsOpen,
+    helpOpen,
     confirmRequest,
     hasSelection,
     isSelectedNoteTrashed,
@@ -1561,18 +1576,23 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
     handleBackToList,
   ]);
 
-  const renderWithUpdateBanner = (content: ReactNode) => (
+  const renderWithUpdateBanner = (
+    content: ReactNode,
+    options?: { hasEditorActionBar?: boolean },
+  ) => (
     <>
       {content}
       <ToastContainer
         toasts={toasts}
-        suppressForModal={settingsOpen || confirmRequest !== null}
+        suppressForModal={settingsOpen || helpOpen || confirmRequest !== null}
         hasUpdateBanner={needRefresh}
+        hasEditorActionBar={Boolean(options?.hasEditorActionBar)}
         onDismiss={dismissToast}
       />
       <UpdateBanner
         visible={needRefresh}
         isUpdating={isUpdatingApp}
+        hasEditorActionBar={Boolean(options?.hasEditorActionBar)}
         onUpdate={() => void handleApplyAppUpdate()}
         onDismiss={() => setNeedRefresh(false)}
       />
@@ -1705,6 +1725,16 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
           <button
             type="button"
             className="btn btn-secondary btn-icon"
+            onClick={() => setHelpOpen(true)}
+            aria-label="ショートカットと操作ヘルプ"
+            title="ショートカットと操作ヘルプ (?)"
+          >
+            <HelpCircle size={17} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon"
             onClick={() => setSettingsOpen(true)}
             aria-label="設定"
             title="設定・セキュリティ"
@@ -1764,7 +1794,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
           isTrashedNote={isSelectedNoteTrashed}
           canSplitView={canSplitView}
           isMobileViewport={isMobileViewport}
-          hasOpenModal={settingsOpen || confirmRequest !== null}
+          hasOpenModal={settingsOpen || helpOpen || confirmRequest !== null}
           noteNavigation={
             noteNeighbors.index >= 0
               ? {
@@ -1883,6 +1913,8 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         onClose={() => setConfirmRequest(null)}
       />
 
+      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
+
       <SettingsDialog
         open={settingsOpen}
         uid={user.uid}
@@ -1903,6 +1935,7 @@ export function App({ initialLineLaunch = null }: { initialLineLaunch?: LineLaun
         )}
       />
     </div>,
+    { hasEditorActionBar: isMobileViewport && mobileView === 'editor' && hasSelection },
   );
 }
 

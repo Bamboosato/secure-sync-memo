@@ -147,6 +147,7 @@ export function NoteEditor({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Partial<Record<EditorViewMode, HTMLButtonElement | null>>>({});
   const swipeGestureRef = useRef<{
     startX: number;
     startY: number;
@@ -155,6 +156,7 @@ export function NoteEditor({
     axisLock: SwipeAxisLock;
   } | null>(null);
   const textareaId = useId();
+  const tabIdPrefix = useId();
 
   useEffect(() => {
     setTagDraft('');
@@ -406,6 +408,42 @@ export function NoteEditor({
     });
   };
 
+  const previewTabId = `${tabIdPrefix}-tab-preview`;
+  const splitTabId = `${tabIdPrefix}-tab-split`;
+  const editTabId = `${tabIdPrefix}-tab-edit`;
+  const tabPanelId = `${tabIdPrefix}-tabpanel`;
+  const activeTabId =
+    effectiveViewMode === 'preview'
+      ? previewTabId
+      : effectiveViewMode === 'split'
+        ? splitTabId
+        : editTabId;
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const availableModes: EditorViewMode[] = canSplitView
+      ? ['preview', 'split', 'edit']
+      : ['preview', 'edit'];
+    const currentIndex = availableModes.indexOf(effectiveViewMode);
+    if (currentIndex === -1) return;
+
+    let nextMode: EditorViewMode | null = null;
+    if (e.key === 'ArrowRight') {
+      nextMode = availableModes[(currentIndex + 1) % availableModes.length]!;
+    } else if (e.key === 'ArrowLeft') {
+      nextMode =
+        availableModes[(currentIndex - 1 + availableModes.length) % availableModes.length]!;
+    } else if (e.key === 'Home') {
+      nextMode = availableModes[0]!;
+    } else if (e.key === 'End') {
+      nextMode = availableModes[availableModes.length - 1]!;
+    }
+
+    if (!nextMode) return;
+    e.preventDefault();
+    onViewModeChange(nextMode);
+    tabRefs.current[nextMode]?.focus();
+  };
+
   if (!hasSelection) {
     return (
       <section className="editor-pane" aria-label="メモ詳細">
@@ -465,11 +503,18 @@ export function NoteEditor({
         ) : (
           <div className="editor-tabs" role="tablist" aria-label="表示切り替え">
             <button
+              ref={(el) => {
+                tabRefs.current.preview = el;
+              }}
+              id={previewTabId}
               type="button"
               role="tab"
               aria-selected={effectiveViewMode === 'preview'}
+              aria-controls={tabPanelId}
+              tabIndex={effectiveViewMode === 'preview' ? 0 : -1}
               className={`editor-tab ${effectiveViewMode === 'preview' ? 'active' : ''}`}
               onClick={() => onViewModeChange('preview')}
+              onKeyDown={handleTabKeyDown}
               title="プレビュー (Ctrl / Cmd + E)"
             >
               <Eye size={14} aria-hidden="true" />
@@ -477,11 +522,18 @@ export function NoteEditor({
             </button>
             {canSplitView && (
               <button
+                ref={(el) => {
+                  tabRefs.current.split = el;
+                }}
+                id={splitTabId}
                 type="button"
                 role="tab"
                 aria-selected={effectiveViewMode === 'split'}
+                aria-controls={tabPanelId}
+                tabIndex={effectiveViewMode === 'split' ? 0 : -1}
                 className={`editor-tab ${effectiveViewMode === 'split' ? 'active' : ''}`}
                 onClick={() => onViewModeChange('split')}
+                onKeyDown={handleTabKeyDown}
                 title="編集とプレビューを横並び表示"
               >
                 <Columns2 size={14} aria-hidden="true" />
@@ -489,11 +541,18 @@ export function NoteEditor({
               </button>
             )}
             <button
+              ref={(el) => {
+                tabRefs.current.edit = el;
+              }}
+              id={editTabId}
               type="button"
               role="tab"
               aria-selected={effectiveViewMode === 'edit'}
+              aria-controls={tabPanelId}
+              tabIndex={effectiveViewMode === 'edit' ? 0 : -1}
               className={`editor-tab ${effectiveViewMode === 'edit' ? 'active' : ''}`}
               onClick={() => onViewModeChange('edit')}
+              onKeyDown={handleTabKeyDown}
               title="編集 (Ctrl / Cmd + E)"
             >
               <Pencil size={14} aria-hidden="true" />
@@ -516,29 +575,100 @@ export function NoteEditor({
           </button>
 
           {!isTrashedNote && (
+            <button
+              type="button"
+              className={`btn btn-secondary btn-pin-toggle btn-topbar-compact ${isPinned ? 'active' : ''}`}
+              aria-pressed={isPinned}
+              onClick={onTogglePin}
+              disabled={isSaving}
+              aria-label={isPinned ? 'ピン止めを解除' : 'このメモをピン止め'}
+              title={isPinned ? 'ピン止めを解除' : 'このメモをピン止め'}
+            >
+              <Pin size={15} aria-hidden="true" className={isPinned ? 'pin-icon-filled' : undefined} />
+              <span className="topbar-btn-label">{isPinned ? 'ピン止め中' : 'ピン止め'}</span>
+            </button>
+          )}
+
+          <span className="topbar-actions-sep desktop-only" aria-hidden="true" />
+
+          {isTrashedNote ? (
             <>
               <button
                 type="button"
-                className={`btn btn-secondary btn-pin-toggle btn-topbar-compact ${isPinned ? 'active' : ''}`}
-                aria-pressed={isPinned}
-                onClick={onTogglePin}
+                className="btn btn-danger-outline btn-topbar-compact desktop-only"
+                onClick={onPermanentDeleteRequest}
                 disabled={isSaving}
-                aria-label={isPinned ? 'ピン止めを解除' : 'このメモをピン止め'}
-                title={isPinned ? 'ピン止めを解除' : 'このメモをピン止め'}
               >
-                <Pin size={15} aria-hidden="true" className={isPinned ? 'pin-icon-filled' : undefined} />
-                <span className="topbar-btn-label">{isPinned ? 'ピン止め中' : 'ピン止め'}</span>
+                <Trash2 size={15} aria-hidden="true" />
+                <span>完全に削除</span>
               </button>
-
-              <span className="hint editor-shortcut-hint" style={{ fontSize: '0.75rem' }}>
-                Ctrl / Cmd + S 保存・E 切替・K 検索
-              </span>
+              <button
+                type="button"
+                className="btn btn-primary btn-topbar-compact desktop-only"
+                onClick={onRestore}
+                disabled={isSaving}
+              >
+                <RotateCcw size={15} aria-hidden="true" />
+                <span>元の場所へ復元</span>
+              </button>
+            </>
+          ) : effectiveViewMode === 'preview' && !isDirty && !isNewDraft ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-danger-outline btn-topbar-compact desktop-only"
+                onClick={onDeleteRequest}
+                disabled={isSaving}
+                aria-label="ゴミ箱へ"
+                title="ゴミ箱へ"
+              >
+                <Trash2 size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-topbar-compact desktop-only"
+                onClick={() => onViewModeChange('edit')}
+                disabled={isDecrypting}
+                title="編集 (Ctrl / Cmd + E)"
+              >
+                <Pencil size={15} aria-hidden="true" />
+                <span>編集</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-danger-outline btn-topbar-compact desktop-only"
+                onClick={onDeleteRequest}
+                disabled={isNewDraft || isSaving}
+                aria-label="ゴミ箱へ"
+                title="ゴミ箱へ"
+              >
+                <Trash2 size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-topbar-compact desktop-only"
+                onClick={onSave}
+                disabled={isSaving || isDecrypting || (!isDirty && !isNewDraft)}
+                title="保存・同期 (Ctrl / Cmd + S)"
+              >
+                <Save size={15} aria-hidden="true" />
+                <span>{isSaving ? '保存中...' : '保存・同期'}</span>
+              </button>
             </>
           )}
         </div>
       </div>
 
-      <div ref={bodyWrapRef} className="editor-body-wrap">
+      <div
+        ref={bodyWrapRef}
+        id={isTrashedNote ? undefined : tabPanelId}
+        role={isTrashedNote ? undefined : 'tabpanel'}
+        aria-labelledby={isTrashedNote ? undefined : activeTabId}
+        className="editor-body-wrap"
+      >
         {decryptError && (
           <div className="alert alert-error" role="alert">
             <span>{decryptError}</span>
@@ -597,20 +727,15 @@ export function NoteEditor({
             <div className="editor-tags-bar" aria-label="タグ">
               <Tag size={15} aria-hidden="true" style={{ color: 'var(--text-secondary)' }} />
               {tags.map((tag) => (
-                <span key={tag} className="tag-chip">
+                <span key={tag} className="tag-chip tag-chip-editable">
                   <span>#{tag}</span>
                   <button
                     type="button"
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      padding: 0,
-                      display: 'inline-flex',
-                    }}
+                    className="tag-chip-remove"
                     onClick={() => onTagsChange(tags.filter((t) => t !== tag))}
                     aria-label={`タグ ${tag} を削除`}
                   >
-                    <X size={13} />
+                    <X size={13} aria-hidden="true" />
                   </button>
                 </span>
               ))}

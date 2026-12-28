@@ -3,7 +3,8 @@ export type AppShortcutAction =
   | 'focus-search'
   | 'toggle-view-mode'
   | 'new-note'
-  | 'clear-search';
+  | 'clear-search'
+  | 'open-help';
 
 export interface ShortcutKeyInput {
   key: string;
@@ -20,6 +21,7 @@ export interface ShortcutContext {
   hasSelection: boolean;
   isSearchFocused: boolean;
   hasSearchQuery: boolean;
+  isEditableFocused?: boolean;
 }
 
 export function matchAppShortcut(
@@ -43,6 +45,19 @@ export function matchAppShortcut(
     if (lowerKey === 'e') {
       return ctx.hasSelection ? 'toggle-view-mode' : null;
     }
+    if (event.key === '/') {
+      return 'open-help';
+    }
+  }
+
+  if (
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    event.key === '?' &&
+    !ctx.isEditableFocused
+  ) {
+    return 'open-help';
   }
 
   if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {

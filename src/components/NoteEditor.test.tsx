@@ -109,4 +109,63 @@ describe('NoteEditor mobile note pager & directional preview', () => {
       'editor-preview-content preview-slide-from-left',
     );
   });
+
+  it('wires complete ARIA tab/tabpanel attributes with roving tabindex', () => {
+    const markup = renderEditor({ canSplitView: true, viewMode: 'split' });
+    const panelMatch = /<div[^>]*id="([^"]+-tabpanel)"[^>]*role="tabpanel"[^>]*aria-labelledby="([^"]+)"/.exec(
+      markup,
+    );
+    expect(panelMatch).not.toBeNull();
+    const [, panelId, labelledBy] = panelMatch!;
+
+    const splitTabMatch = /<button[^>]*id="([^"]+-tab-split)"[^>]*role="tab"[^>]*aria-selected="true"[^>]*aria-controls="([^"]+)"[^>]*tabindex="0"/.exec(
+      markup,
+    );
+    expect(splitTabMatch).not.toBeNull();
+    expect(splitTabMatch![1]).toBe(labelledBy);
+    expect(splitTabMatch![2]).toBe(panelId);
+
+    const previewTabMatch = /<button[^>]*id="[^"]+-tab-preview"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="([^"]+)"[^>]*tabindex="-1"/.exec(
+      markup,
+    );
+    expect(previewTabMatch).not.toBeNull();
+    expect(previewTabMatch![1]).toBe(panelId);
+
+    const editTabMatch = /<button[^>]*id="[^"]+-tab-edit"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="([^"]+)"[^>]*tabindex="-1"/.exec(
+      markup,
+    );
+    expect(editTabMatch).not.toBeNull();
+    expect(editTabMatch![1]).toBe(panelId);
+  });
+
+  it('omits tablist and tabpanel semantics for trashed notes', () => {
+    const markup = renderEditor({ isTrashView: true, isTrashedNote: true });
+    expect(markup).not.toContain('role="tablist"');
+    expect(markup).not.toContain('role="tabpanel"');
+  });
+
+  it('renders editable tag delete button with accessible target class and hidden icon', () => {
+    const markup = renderEditor({ viewMode: 'edit', tags: ['仕事'] });
+    expect(markup).toContain('class="tag-chip tag-chip-editable"');
+    expect(markup).toContain('class="tag-chip-remove" aria-label="タグ 仕事 を削除"');
+    expect(markup).toMatch(
+      /class="tag-chip-remove"[^>]*><svg[^>]*aria-hidden="true"/,
+    );
+  });
+
+  it('integrates desktop actions into topbar and removes inline shortcut hint', () => {
+    const previewMarkup = renderEditor({ viewMode: 'preview', isDirty: false, isNewDraft: false });
+    expect(previewMarkup).not.toContain('editor-shortcut-hint');
+    expect(previewMarkup).toContain('topbar-actions-sep desktop-only');
+    expect(previewMarkup).toContain('class="btn btn-primary btn-topbar-compact desktop-only"');
+    expect(previewMarkup).toContain('<span>編集</span>');
+
+    const editMarkup = renderEditor({ viewMode: 'edit', isDirty: true });
+    expect(editMarkup).toContain('<span>保存・同期</span>');
+    expect(editMarkup).toContain('aria-label="ゴミ箱へ"');
+
+    const trashMarkup = renderEditor({ isTrashView: true, isTrashedNote: true });
+    expect(trashMarkup).toContain('<span>元の場所へ復元</span>');
+    expect(trashMarkup).toContain('<span>完全に削除</span>');
+  });
 });

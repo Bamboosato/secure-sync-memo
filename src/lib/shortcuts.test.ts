@@ -116,4 +116,17 @@ describe('matchAppShortcut', () => {
       ),
     ).toBeNull();
   });
+
+  it('matches ? (when not in editable input) and Ctrl+/ or Cmd+/ as open-help', () => {
+    expect(matchAppShortcut(makeKey({ key: '?' }), baseContext)).toBe('open-help');
+    expect(matchAppShortcut(makeKey({ key: '?', shiftKey: true }), baseContext)).toBe('open-help');
+    expect(
+      matchAppShortcut(makeKey({ key: '?' }), { ...baseContext, isEditableFocused: true }),
+    ).toBeNull();
+    expect(matchAppShortcut(makeKey({ key: '/', ctrlKey: true }), baseContext)).toBe('open-help');
+    expect(matchAppShortcut(makeKey({ key: '/', metaKey: true }), baseContext)).toBe('open-help');
+    expect(
+      matchAppShortcut(makeKey({ key: '/', ctrlKey: true, shiftKey: true }), baseContext),
+    ).toBeNull();
+  });
 });
