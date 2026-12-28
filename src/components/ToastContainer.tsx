@@ -20,6 +20,7 @@ interface ToastContainerProps {
   toasts: ToastItem[];
   suppressForModal: boolean;
   hasUpdateBanner: boolean;
+  hasEditorActionBar?: boolean;
   onDismiss: (id: string) => void;
 }
 
@@ -131,6 +132,7 @@ export function ToastContainer({
   toasts,
   suppressForModal,
   hasUpdateBanner,
+  hasEditorActionBar = false,
   onDismiss,
 }: ToastContainerProps) {
   const regionRef = useRef<HTMLDivElement | null>(null);
@@ -300,6 +302,7 @@ export function ToastContainer({
         role="region"
         aria-label="通知"
         data-has-update-banner={hasUpdateBanner ? 'true' : undefined}
+        data-has-editor-actionbar={hasEditorActionBar ? 'true' : undefined}
         onFocusCapture={handleRegionFocusCapture}
         onBlurCapture={handleRegionBlurCapture}
         {...({ popover: 'manual' } as Record<string, string>)}

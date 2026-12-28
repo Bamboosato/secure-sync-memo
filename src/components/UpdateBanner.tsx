@@ -3,6 +3,7 @@ import { RefreshCw, X } from 'lucide-react';
 interface UpdateBannerProps {
   visible: boolean;
   isUpdating: boolean;
+  hasEditorActionBar?: boolean;
   onUpdate: () => void;
   onDismiss: () => void;
 }
@@ -10,6 +11,7 @@ interface UpdateBannerProps {
 export function UpdateBanner({
   visible,
   isUpdating,
+  hasEditorActionBar = false,
   onUpdate,
   onDismiss,
 }: UpdateBannerProps) {
@@ -23,6 +25,7 @@ export function UpdateBanner({
       role="status"
       aria-live="polite"
       aria-label="アプリの更新通知"
+      data-has-editor-actionbar={hasEditorActionBar ? 'true' : undefined}
     >
       <div className="update-banner-message">
         <RefreshCw

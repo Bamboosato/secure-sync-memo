@@ -941,73 +941,81 @@ export function NoteList({
   const totalCount = isTrashMode
     ? trashedNotes.length
     : pinnedNotes.length + unpinnedNotes.length;
-  const hasReorderableSection =
-    !isTrashMode && canReorder && (pinnedNotes.length > 1 || unpinnedNotes.length > 1);
+
+  const searchBox = (
+    <div className="search-box">
+      <Search size={16} aria-hidden="true" />
+      <input
+        ref={searchInputRef}
+        type="search"
+        className="text-input search-input"
+        placeholder={isTrashMode ? 'ゴミ箱を検索...' : 'メモを検索...'}
+        aria-label={isTrashMode ? 'ゴミ箱内を検索' : 'タイトル・タグを検索'}
+        title="検索 (Ctrl / Cmd + K)"
+        value={searchQuery}
+        onChange={(e) => onSearchChange(e.target.value)}
+      />
+      {searchQuery && (
+        <button
+          type="button"
+          className="btn btn-icon"
+          style={{
+            position: 'absolute',
+            right: 2,
+            background: 'transparent',
+            minHeight: 34,
+            minWidth: 34,
+          }}
+          onClick={() => onSearchChange('')}
+          aria-label="検索をクリア"
+        >
+          <X size={15} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <aside className="sidebar-pane" aria-label={isTrashMode ? 'ゴミ箱一覧' : 'メモ一覧'}>
       <div className="sidebar-controls">
         {isTrashMode ? (
-          <div className="trash-controls-row">
+          <>
+            <div className="trash-controls-row">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => onListModeChange('active')}
+              >
+                <ArrowLeft size={16} aria-hidden="true" />
+                <span>通常メモに戻る</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-outline"
+                disabled={trashCount === 0}
+                onClick={onEmptyTrashRequest}
+              >
+                <Trash2 size={16} aria-hidden="true" />
+                <span>空にする</span>
+              </button>
+            </div>
+            {searchBox}
+          </>
+        ) : (
+          <div className="sidebar-search-row">
+            {searchBox}
             <button
               type="button"
-              className="btn btn-secondary"
-              onClick={() => onListModeChange('active')}
+              className="btn btn-primary btn-new-note-inline"
+              onClick={onCreateNew}
+              aria-label="新規メモを作成"
+              title="新規メモ (Alt + N)"
             >
-              <ArrowLeft size={16} aria-hidden="true" />
-              <span>通常メモに戻る</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger-outline"
-              disabled={trashCount === 0}
-              onClick={onEmptyTrashRequest}
-            >
-              <Trash2 size={16} aria-hidden="true" />
-              <span>空にする</span>
+              <Plus size={16} aria-hidden="true" />
+              <span>新規</span>
             </button>
           </div>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={onCreateNew}
-          >
-            <Plus size={18} aria-hidden="true" />
-            <span>新規メモ</span>
-          </button>
         )}
-
-        <div className="search-box">
-          <Search size={16} aria-hidden="true" />
-          <input
-            ref={searchInputRef}
-            type="search"
-            className="text-input search-input"
-            placeholder={isTrashMode ? 'ゴミ箱内を検索...' : 'タイトル・タグを検索...'}
-            aria-label={isTrashMode ? 'ゴミ箱内を検索' : 'タイトル・タグを検索'}
-            title="検索 (Ctrl / Cmd + K)"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              className="btn btn-icon"
-              style={{
-                position: 'absolute',
-                right: 2,
-                background: 'transparent',
-                minHeight: 34,
-                minWidth: 34,
-              }}
-              onClick={() => onSearchChange('')}
-              aria-label="検索をクリア"
-            >
-              <X size={15} />
-            </button>
-          )}
-        </div>
 
         {!isTrashMode && allTags.length > 0 && (
           <div className="tag-filter-row" role="group" aria-label="タグで絞り込み">
@@ -1119,22 +1127,15 @@ export function NoteList({
         {isTrashMode ? (
           <div className="sidebar-footer-hint">ゴミ箱のメモは閲覧のみ可能です</div>
         ) : (
-          <>
-            {hasReorderableSection && (
-              <div className="sidebar-footer-hint">
-                長押しドラッグ / Shift + ↑↓ でエリア内を並び替え
-              </div>
-            )}
-            <button
-              type="button"
-              className="btn btn-secondary btn-trash-nav"
-              onClick={() => onListModeChange('trash')}
-            >
-              <Trash2 size={15} aria-hidden="true" />
-              <span>ゴミ箱</span>
-              {trashCount > 0 && <span className="trash-count-badge">{trashCount}</span>}
-            </button>
-          </>
+          <button
+            type="button"
+            className="btn btn-secondary btn-trash-nav"
+            onClick={() => onListModeChange('trash')}
+          >
+            <Trash2 size={15} aria-hidden="true" />
+            <span>ゴミ箱</span>
+            {trashCount > 0 && <span className="trash-count-badge">{trashCount}</span>}
+          </button>
         )}
       </div>
     </aside>
